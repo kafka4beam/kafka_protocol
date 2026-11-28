@@ -50,6 +50,80 @@ with_timeout_test_() ->
     }
   ].
 
+ok_pipe_legacy_callbacks_test() ->
+  Steps = [ fun() -> ok end
+          , fun() -> {ok, 1} end
+          , fun(1) -> {ok, 2} end
+          , fun(2) -> ok end
+          , fun() -> {ok, done} end
+          ],
+  ?assertEqual({ok, done}, kpro_lib:ok_pipe(Steps, 5000)).
+
+ok_pipe_remaining_timeout_test() ->
+  Steps = [ fun(Timeout) ->
+                ?assert(is_integer(Timeout) andalso Timeout >= 0),
+                ?assert(Timeout =< 5000),
+                {ok, Timeout}
+            end
+          , fun(PreviousTimeout, Timeout) ->
+                ?assert(Timeout =< PreviousTimeout),
+                Ref = make_ref(),
+                _ = erlang:send_after(20, self(), Ref),
+                receive Ref -> ok end,
+                {ok, Timeout}
+            end
+          , fun(PreviousTimeout, Timeout) ->
+                ?assert(Timeout >= 0),
+                ?assert(Timeout =< PreviousTimeout - 20),
+                ok
+            end
+          , fun(Timeout) ->
+                ?assert(is_integer(Timeout) andalso Timeout >= 0),
+                {ok, done}
+            end
+          ],
+  ?assertEqual({ok, done}, kpro_lib:ok_pipe(Steps, 5000)).
+
+ok_pipe_infinity_test() ->
+  Steps = [ fun(infinity) -> {ok, value} end
+          , fun(value, infinity) -> ok end
+          , fun(infinity) -> {ok, done} end
+          ],
+  ?assertEqual({ok, done}, kpro_lib:ok_pipe(Steps)).
+
+ok_pipe_error_test_() ->
+  Never = fun(_) -> error(unexpected_step) end,
+  [ ?_assertEqual({error, stopped},
+                  kpro_lib:ok_pipe([fun(_) -> {error, stopped} end, Never], 5000))
+  , ?_assertEqual({error, stopped},
+                  kpro_lib:ok_pipe([fun() -> {ok, value} end,
+                                    fun(value, _) -> {error, stopped} end,
+                                    Never], 5000))
+  ].
+
+ok_pipe_bad_arity_test_() ->
+  [ ?_assertException(error, {badmatch, false}, kpro_lib:ok_pipe(Steps, 5000))
+    || Steps <- [[fun(_, _) -> ok end],
+                 [fun() -> ok end, fun(_, _) -> ok end],
+                 [fun() -> {ok, value} end, fun() -> ok end],
+                 [not_a_function]]
+  ].
+
+ok_pipe_total_timeout_test() ->
+  Parent = self(),
+  Ref = make_ref(),
+  Steps = [ fun(_) ->
+                Parent ! {Ref, self()},
+                receive never -> ok end
+            end
+          ],
+  ?assertEqual({error, timeout}, kpro_lib:ok_pipe(Steps, 20)),
+  receive
+    {Ref, Worker} -> ?assertNot(is_process_alive(Worker))
+  after 5000 ->
+    error(worker_not_started)
+  end.
+
 parse_endpoints_test_() ->
   [ {"empty", ?_assertEqual([], parse(""))}
   , {"single", ?_assertEqual([{"127.0.0.1", 1234}], parse("127.0.0.1:1234"))}
