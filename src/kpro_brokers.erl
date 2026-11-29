@@ -81,7 +81,7 @@ with_connection(Endpoints, Config, Fun) ->
 connect_partition_leader(Bootstrap, Config, Topic, Partition, Opts) ->
   Timeout = resolve_timeout(Config, Opts),
   DiscoverFun =
-    fun(C) -> discover_partition_leader(C, Topic, Partition, Timeout) end,
+    fun(C, T) -> discover_partition_leader(C, Topic, Partition, T) end,
   discover_and_connect(DiscoverFun, Bootstrap, Config, Timeout).
 
 %% @doc Same as `connect_partition_leader/5', but also return the leader
@@ -96,8 +96,8 @@ connect_partition_leader(Bootstrap, Config, Topic, Partition, Opts) ->
 connect_partition_leader_with_epoch(Bootstrap, Config, Topic, Partition, Opts) ->
   Timeout = resolve_timeout(Config, Opts),
   DiscoverFun =
-    fun(C) ->
-        discover_partition_leader_with_epoch(C, Topic, Partition, Timeout)
+    fun(C, T) ->
+        discover_partition_leader_with_epoch(C, Topic, Partition, T)
     end,
   discover_and_connect_with_info(DiscoverFun, Bootstrap, Config, Timeout).
 
@@ -114,7 +114,7 @@ connect_coordinator(Bootstrap, Config, #{ type := Type
                                         , id := Id
                                         } = Args) ->
   Timeout = resolve_timeout(Config, Args),
-  DiscoverFun = fun(Conn) -> discover_coordinator(Conn, Type, Id, Timeout) end,
+  DiscoverFun = fun(Conn, T) -> discover_coordinator(Conn, Type, Id, T) end,
   discover_and_connect(DiscoverFun, Bootstrap, Config, Timeout).
 
 %% @doc Connect to the controller broker of the kafka cluster.
@@ -123,7 +123,7 @@ connect_coordinator(Bootstrap, Config, #{ type := Type
         {ok, connection()} | {error, any()}.
 connect_controller(Bootstrap, Config, Opts) ->
   Timeout = resolve_timeout(Config, Opts),
-  DiscoverFun = fun(Conn) -> discover_controller(Conn, Timeout) end,
+  DiscoverFun = fun(Conn, T) -> discover_controller(Conn, T) end,
   discover_and_connect(DiscoverFun, Bootstrap, Config, Timeout).
 
 %% @doc Qury API version ranges using the given `kpro_connection' pid.
@@ -174,9 +174,9 @@ discover_partition_leader(Connection, Topic, Partition, Timeout) ->
 discover_partition_leader_with_epoch(Connection, Topic, Partition, Timeout) ->
   FL =
     [ fun() -> get_api_vsn_range(Connection, metadata) end
-    , fun({_, Vsn}) ->
+    , fun({_, Vsn}, T) ->
           Req = kpro_req_lib:metadata(Vsn, [Topic]),
-          kpro_connection:request_sync(Connection, Req, Timeout)
+          kpro_connection:request_sync(Connection, Req, T)
       end
     , fun(#kpro_rsp{msg = Meta}) ->
           Brokers = kpro:find(brokers, Meta),
@@ -236,7 +236,7 @@ discover_coordinator(Connection, Type, Id, Timeout) ->
           Fields = [ {key, Id}, {key_type, Type}],
           {ok, kpro:make_request(find_coordinator, V, Fields)}
       end
-    , fun(Req) -> kpro_connection:request_sync(Connection, Req, Timeout) end
+    , fun(Req, T) -> kpro_connection:request_sync(Connection, Req, T) end
     , fun(#kpro_rsp{msg = Rsp}) ->
           ErrorCode = kpro:find(error_code, Rsp),
           ErrMsg = kpro:find(error_message, Rsp, ?kpro_null),
@@ -260,9 +260,9 @@ discover_coordinator(Connection, Type, Id, Timeout) ->
 
 discover_controller(Conn, Timeout) ->
   FL =
-    [ fun() ->
+    [ fun(T) ->
           Req = kpro_req_lib:metadata(_Vsn = 1, _Topics = all),
-          kpro_connection:request_sync(Conn, Req, Timeout)
+          kpro_connection:request_sync(Conn, Req, T)
       end
     , fun(#kpro_rsp{msg = Meta}) ->
           Brokers = kpro:find(brokers, Meta),
@@ -283,8 +283,8 @@ discover_controller(Conn, Timeout) ->
 %% * Transactional coordinator
 discover_and_connect(DiscoverFun, X, Config, Timeout) ->
   DiscoverWithInfoFun =
-    fun(C) ->
-        case DiscoverFun(C) of
+    fun(C, T) ->
+        case DiscoverFun(C, T) of
           {ok, Endpoint} -> {ok, {Endpoint, undefined}};
           {error, Reason} -> {error, Reason}
         end
@@ -304,7 +304,7 @@ discover_and_connect_with_info(DiscoverFun, X, Config, Timeout)
 discover_and_connect_with_info(DiscoverFun, C, Config, Timeout)
   when is_pid(C) ->
   FL =
-    [ fun() -> DiscoverFun(C) end
+    [ fun(T) -> DiscoverFun(C, T) end
     , fun(Discovered) -> connect_discovered(Discovered, Config) end
     ],
   kpro_lib:ok_pipe(FL, Timeout);
@@ -313,8 +313,8 @@ discover_and_connect_with_info(DiscoverFun, Bootstrap, Config, Timeout) ->
   NoLinkConfig = Config#{nolink => true},
   FL =
     [ fun() -> connect_any(Bootstrap, NoLinkConfig) end
-    , fun(Connection) ->
-        try DiscoverFun(Connection)
+    , fun(Connection, T) ->
+        try DiscoverFun(Connection, T)
         after kpro_connection:stop(Connection) end end
     , fun(Discovered) -> connect_discovered(Discovered, Config) end
     ],

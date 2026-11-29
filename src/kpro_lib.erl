@@ -90,20 +90,23 @@ send_and_recv(#kpro_req{api = API, vsn = Vsn} = Req,
   end.
 
 %% @doc Function pipeline.
-%% The first function takes no args, all succeeding ones should be arity-0 or 1
-%% functions. All functions should return
+%% The first function, and any function after `ok', takes no arguments or
+%% the remaining timeout. After `{ok, Result}', a function takes `Result'
+%% or `Result' and the remaining timeout. The timeout is `infinity' or the
+%% non-negative number of milliseconds left in the whole pipeline's budget.
+%% All functions should return
 %% `ok' | `{ok, Result}' | `{error, Reason}'.
 %% where `Result' is the input arg of the next function,
 %% or the result of pipeline if it's the last pipe node.
 %%
-%% NOTE: If a function returns `ok' the next should be an arity-0 function.
-%%       Any `{error, Reason}' return value would cause the pipeline to abort.
+%% Any `{error, Reason}' return value causes the pipeline to abort.
 %%
 %% NOTE: The pipe functions are delegated to an agent process to evaluate,
 %%       only exceptions and process links are propagated back to caller
 %%       other side-effects like monitor references are not handled.
 ok_pipe(FunList, Timeout) ->
-  with_timeout(fun() -> do_ok_pipe(FunList) end, Timeout).
+  Deadline = pipe_deadline(Timeout),
+  with_timeout(fun() -> do_ok_pipe(FunList, Deadline) end, Timeout).
 
 %% @doc Same as `ok_pipe/2' with `infinity' as default timeout.
 ok_pipe(FunList) ->
@@ -425,16 +428,39 @@ get_schema(F, Context) ->
       erlang:error({unknown_type, Context})
   end.
 
-do_ok_pipe([Fun | FunList]) ->
-  do_ok_pipe(FunList, Fun()).
+do_ok_pipe([Fun | FunList], Deadline) ->
+  do_ok_pipe(FunList, call_pipe_fun(Fun, Deadline), Deadline).
 
-do_ok_pipe([], Result) -> Result;
-do_ok_pipe([Fun | FunList], ok) ->
-  do_ok_pipe(FunList, Fun());
-do_ok_pipe([Fun | FunList], {ok, LastOkResult}) ->
-  do_ok_pipe(FunList, Fun(LastOkResult));
-do_ok_pipe(_FunList, {error, Reason}) ->
+do_ok_pipe([], Result, _Deadline) -> Result;
+do_ok_pipe([Fun | FunList], ok, Deadline) ->
+  do_ok_pipe(FunList, call_pipe_fun(Fun, Deadline), Deadline);
+do_ok_pipe([Fun | FunList], {ok, LastOkResult}, Deadline) ->
+  do_ok_pipe(FunList, call_pipe_fun(Fun, LastOkResult, Deadline), Deadline);
+do_ok_pipe(_FunList, {error, Reason}, _Deadline) ->
   {error, Reason}.
+
+call_pipe_fun(Fun, Deadline) ->
+  case is_function(Fun, 1) of
+    true -> Fun(pipe_timeout(Deadline));
+    false ->
+      true = is_function(Fun, 0),
+      Fun()
+  end.
+
+call_pipe_fun(Fun, Result, Deadline) ->
+  case is_function(Fun, 2) of
+    true -> Fun(Result, pipe_timeout(Deadline));
+    false ->
+      true = is_function(Fun, 1),
+      Fun(Result)
+  end.
+
+pipe_deadline(infinity) -> infinity;
+pipe_deadline(Timeout) -> erlang:monotonic_time(millisecond) + Timeout.
+
+pipe_timeout(infinity) -> infinity;
+pipe_timeout(Deadline) ->
+  max(0, Deadline - erlang:monotonic_time(millisecond)).
 
 make_corr_id() -> rand:uniform(1 bsl 31).
 
