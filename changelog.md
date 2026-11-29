@@ -1,3 +1,15 @@
+* 4.3.9
+  - Support `offset_fetch` API versions up to 6 (previously capped at 2).
+    Responses include the committed leader epoch from version 5.
+  - Add `kpro:discover_partition_leader_with_epoch/4` and
+    `kpro:connect_partition_leader_with_epoch/4,5` to return the leader epoch with
+    the discovered endpoint or connection. Return `-1` when the broker does not report it.
+  - Include `leader_epoch` in decoded magic v2 batch metadata and in the `fetch_opts()` type.
+  - Allow `ok_pipe` callbacks to receive the remaining timeout.
+    Broker discovery passes the remaining budget to metadata and coordinator requests.
+  - Update the BNF generator's Kafka client dependency and Gradle configuration,
+    and write generated output to a fixed file.
+
 * 4.3.8
   - Restore concurrent in-flight requests after SASL reauthentication.
     Busy connections no longer wait for each queued response before sending the next request.
