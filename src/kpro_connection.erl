@@ -357,7 +357,9 @@ get_tcp_mod(_)                -> gen_tcp.
 %% insert {server_name_indication, Host} if not already present
 %% Some special values are allowed:
 %% * auto: use the host as SNI
-%% * none: do not use SNI
+%% * disable: do not use SNI, passed to ssl as `disable', which also
+%%   disables the hostname verification of the server certificate
+%% * none: same as disable
 %% * undefined: same as auto (for backward compatibility)
 insert_server_name_indication(SslOpts0, Host) ->
   SNI = ensure_string(proplists:get_value(server_name_indication, SslOpts0)),
@@ -371,7 +373,9 @@ insert_server_name_indication("undefined", Host, SslOpts) ->
 insert_server_name_indication("auto", Host, SslOpts) ->
   [{server_name_indication, Host} | SslOpts];
 insert_server_name_indication("none", _Host, SslOpts) ->
-  SslOpts;
+  [{server_name_indication, disable} | SslOpts];
+insert_server_name_indication("disable", _Host, SslOpts) ->
+  [{server_name_indication, disable} | SslOpts];
 insert_server_name_indication(SNI, _Host, SslOpts) ->
   [{server_name_indication, SNI} | SslOpts].
 
@@ -819,6 +823,28 @@ read_sasl_file_test_() ->
   [
      ?_assertError(#{reason := enoent}, Read("nosuchfile")),
      ?_assertError(#{reason := bad_format}, Read(BadFile))
+  ].
+
+insert_server_name_indication_test_() ->
+  Host = "broker.example.com",
+  SNI = fun(Opts) ->
+            proplists:get_all_values(server_name_indication,
+                                     insert_server_name_indication(Opts, Host))
+        end,
+  [ ?_assertEqual([Host], SNI([]))
+  , ?_assertEqual([Host], SNI([{server_name_indication, undefined}]))
+  , ?_assertEqual([Host], SNI([{server_name_indication, auto}]))
+  , ?_assertEqual([Host], SNI([{server_name_indication, ""}]))
+  , ?_assertEqual([disable], SNI([{server_name_indication, none}]))
+  , ?_assertEqual([disable], SNI([{server_name_indication, <<"none">>}]))
+  , ?_assertEqual([disable], SNI([{server_name_indication, disable}]))
+  , ?_assertEqual([disable], SNI([{server_name_indication, "disable"}]))
+  , ?_assertEqual(["sni.example.com"],
+                  SNI([{server_name_indication, <<"sni.example.com">>}]))
+  , ?_assertEqual([{server_name_indication, disable}, {verify, verify_none}],
+                  insert_server_name_indication(
+                    [{verify, verify_none}, {server_name_indication, none}],
+                    Host))
   ].
 -endif.
 

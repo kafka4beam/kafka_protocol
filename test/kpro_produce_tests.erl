@@ -49,6 +49,7 @@ magic_v0_basic_test_() ->
 
 ssl_test_() ->
   [{"sni=none", fun() -> ssl_test_with_sni(none) end},
+   {"sni=disable", fun() -> ssl_test_with_sni(disable) end},
    {"sni=auto", fun() -> ssl_test_with_sni(auto) end},
    {"sni=undefined", fun() -> ssl_test_with_sni(undefined) end},
    {"sni=static", fun() -> ssl_test_with_sni(<<"localhost">>) end}
