@@ -1,3 +1,12 @@
+* 4.3.10
+  - Pass SSL option `{server_name_indication, none}` or `{server_name_indication, disable}`
+    to `ssl` as `{server_name_indication, disable}`, so no SNI is sent.
+    Before, `disable` was sent as the SNI host name `"disable"`,
+    and `none` removed the option.
+    With `disable`, `ssl` also skips the host name check of the broker certificate,
+    so `none` with `{verify, verify_peer}` no longer checks the certificate
+    against the broker's IP address.
+
 * 4.3.9
   - Support `offset_fetch` API versions up to 6 (previously capped at 2).
     Responses include the committed leader epoch from version 5.
