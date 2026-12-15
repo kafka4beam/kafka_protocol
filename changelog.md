@@ -1,3 +1,7 @@
+# 4.3.11
+  - Exit with `{shutdown, {sasl_reauthentication_failed, {API, closed}}}` instead of crashing
+    when the broker closes the socket during SASL reauthentication.
+
 # 4.3.10
   - Pass SSL option `{server_name_indication, none}` or `{server_name_indication, disable}`
     to `ssl` as `{server_name_indication, disable}`, so no SNI is sent.
