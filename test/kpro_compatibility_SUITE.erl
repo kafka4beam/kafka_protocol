@@ -10,7 +10,8 @@ all() -> [jmq, authenticate_v1, plain_final_token, authenticate_v0, raw,
           unauthenticated, callback, callback_legacy, legacy_auth, auth_error, closed, timeout,
           correlation_id, truncated, invalid_array, api_error,
           scram, bad_scram_signature, reauthentication,
-          reauthentication_pipeline, callback_reauthentication_pipeline].
+          reauthentication_pipeline, callback_reauthentication_pipeline,
+          reauthentication_closed].
 
 init_per_testcase(_, Config) ->
   process_flag(trap_exit, true),
@@ -122,6 +123,19 @@ reauthentication(_) ->
       receive {msg, Pid, #kpro_rsp{ref = Ref2}} -> ?assertEqual(Req2#kpro_req.ref, Ref2)
       after 1500 -> ct:fail(queued_request_lost) end,
       ok = kpro_connection:stop(Pid)
+    end).
+
+%% If the broker closes the socket during reauthentication, the connection exits
+%% with a shutdown reason, not a crash.
+reauthentication_closed(_) ->
+  with_broker(#{close_reauthentication => true}, fun(Port) ->
+      {ok, Pid} = connect(Port, plain()),
+      Mref = erlang:monitor(process, Pid),
+      Pid ! sasl_authenticate,
+      receive {'DOWN', Mref, process, Pid, Reason} ->
+          ?assertEqual({shutdown, {sasl_reauthentication_failed, {sasl_handshake, closed}}},
+                       Reason)
+      after 1000 -> ct:fail(connection_not_stopped) end
     end).
 
 %% Queued and new requests must resume pipelining after each reauthentication.
@@ -249,7 +263,12 @@ respond(api_versions, 0, Corr, _, Sock, _, Options) ->
   Body = maps:get(versions_body, Options, Default),
   Tail = maps:get(tail, Options, <<>>),
   ok = gen_tcp:send(Sock, <<Corr:32, Body/binary, Tail/binary>>), Options;
-respond(sasl_handshake, Vsn, Corr, _, Sock, _, Options) ->
+%% The second handshake is the reauthentication.
+respond(sasl_handshake, _Vsn, _Corr, _, Sock, _,
+        #{close_reauthentication := true, handshakes := 1} = Options) ->
+  ok = gen_tcp:close(Sock), Options;
+respond(sasl_handshake, Vsn, Corr, _, Sock, _, Options0) ->
+  Options = Options0#{handshakes => maps:get(handshakes, Options0, 0) + 1},
   Mechanism = case maps:get(mechanism, Options, plain) of
       plain -> <<"PLAIN">>; scram_sha_256 -> <<"SCRAM-SHA-256">>; scram_sha_512 -> <<"SCRAM-SHA-512">> end,
   ok = gen_tcp:send(Sock, <<Corr:32, 0:16, 1:32, (byte_size(Mechanism)):16, Mechanism/binary>>),

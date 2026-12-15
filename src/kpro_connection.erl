@@ -562,7 +562,7 @@ maybe_flush_backlog(#state{requests = Requests, backlog = Backlog} = State) ->
       %% Only authentication needs to wait for all in-flight responses.
       case kpro_sent_reqs:is_empty(Requests) of
         true ->
-          NewState = sasl_authenticate(State#state{backlog = RemainingBacklog}),
+          NewState = reauthenticate(State#state{backlog = RemainingBacklog}),
           maybe_flush_backlog(NewState);
         false ->
           State
@@ -572,6 +572,17 @@ maybe_flush_backlog(#state{requests = Requests, backlog = Backlog} = State) ->
       maybe_flush_backlog(NewState);
     {empty, _} ->
       State#state{backlog = false}
+  end.
+
+%% If the socket closes during reauthentication, exit with `shutdown' like the
+%% socket close handlers in the loop, so the owner reconnects without a crash
+%% report.
+reauthenticate(State) ->
+  try
+    sasl_authenticate(State)
+  catch
+    error : {#kpro_req{api = API}, closed} ->
+      exit({shutdown, {sasl_reauthentication_failed, {API, closed}}})
   end.
 
 sasl_authenticate(#state{client_id = ClientId, mod = Mod, sock = Sock, remote = {Host, _Port}, api_vsns = Versions, config = Config} = State) ->
