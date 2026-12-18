@@ -37,7 +37,11 @@ query_disabled(_) ->
       ok = kpro_connection:stop(Pid)
     end).
 raw_nonempty(_) -> failure(#{handshake => {0, 0}, raw_token => <<"unexpected">>}).
-raw_closed(_) -> failure(#{handshake => {0, 0}, raw_close => true}).
+raw_closed(_) ->
+  with_broker(#{handshake => {0, 0}, raw_close => true}, fun(Port) ->
+      ?assertMatch({error, {{sasl_auth_error, bad_credentials}, [_ | _]}},
+                   connect(Port, plain()))
+    end).
 capped_versions(_) -> success(#{handshake => {0, 5}, authenticate => {0, 5}}).
 incompatible_versions(_) ->
   lists:foreach(fun(Options) ->
@@ -160,7 +164,7 @@ raw_scram_closed_single_stack(_) ->
   with_broker(#{handshake => {0, 0}, mechanism => scram_sha_256, raw_close => true}, fun(Port) ->
       {error, {Reason, Stack}} = connect(Port, {scram_sha_256, <<"test-user">>, <<"test-password">>}),
       ?assertEqual({sasl_auth_error, closed}, Reason),
-      ?assert(is_list(Stack))
+      ?assertMatch([{kpro_lib, send_and_recv_raw, 4, _} | _], Stack)
     end).
 
 connect_any_preserves_endpoint_order(_) ->

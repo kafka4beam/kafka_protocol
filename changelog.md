@@ -1,4 +1,4 @@
-# Unreleased
+# 4.3.12
   - Report the Kafka API name instead of the full request record in
     synchronous connection errors. Keep the outer connection error tuple.
   - When all bootstrap connections fail, report their errors in the

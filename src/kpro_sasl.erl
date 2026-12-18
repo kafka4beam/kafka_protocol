@@ -53,13 +53,12 @@ auth(Host, Sock, Mod, ClientId, Timeout,
 auth(_Host, Sock, Mod, ClientId, Timeout, Opts, HandshakeVsn, AuthenticateVsn) ->
   Mechanism = mechanism(Opts),
   ok = handshake(Sock, Mod, Timeout, ClientId, Mechanism, HandshakeVsn),
-  %% Send and receive raw bytes
+  %% Tag raw exchange errors so v0 PLAIN can distinguish a closed socket.
   SendRecvRaw =
     fun(Req) ->
         try {kpro_lib:send_and_recv_raw(Req, Sock, Mod, Timeout), undefined}
         catch
-          error : Reason ?BIND_STACKTRACE(Stack) ->
-            ?GET_STACKTRACE(Stack),
+          error : Reason : Stack ->
             erlang:raise(error, ?REASON(Reason), Stack)
         end
     end,
