@@ -150,6 +150,21 @@ parse(Endpoints) ->
 parse(Proto, Endpoints) ->
   kpro_lib:parse_endpoints(Proto, Endpoints).
 
+send_and_recv_closed_socket_test() ->
+  {ok, LSock} = gen_tcp:listen(0, [binary, {packet, 4}, {active, false}, {ip, {127, 0, 0, 1}}]),
+  {ok, Port} = inet:port(LSock),
+  {ok, ClientSock} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {packet, 4}, {active, false}]),
+  {ok, ServerSock} = gen_tcp:accept(LSock),
+  Req = kpro_req_lib:make(api_versions, 0, []),
+  ok = gen_tcp:shutdown(ClientSock, write),
+  ?assertException(error, {api_versions, closed},
+                   kpro_lib:send_and_recv(Req, ClientSock, gen_tcp, <<"c">>, 100)),
+  ok = gen_tcp:close(ServerSock),
+  ok = gen_tcp:close(ClientSock),
+  ok = gen_tcp:close(LSock),
+  ?assertException(error, {api_versions, einval},
+                   kpro_lib:send_and_recv(Req, ClientSock, gen_tcp, <<"c">>, 100)).
+
 %%%_* Emacs ====================================================================
 %%% Local Variables:
 %%% allout-layout: t

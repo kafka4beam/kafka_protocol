@@ -60,7 +60,7 @@ auth(_Host, Sock, Mod, ClientId, Timeout, Opts, HandshakeVsn, AuthenticateVsn) -
         catch
           error : Reason ?BIND_STACKTRACE(Stack) ->
             ?GET_STACKTRACE(Stack),
-            ?ERROR({Reason, Stack})
+            erlang:raise(error, ?REASON(Reason), Stack)
         end
     end,
   %% Embed raw bytes in auth_bytes field.
@@ -102,7 +102,7 @@ do_auth(SendRecv, {plain, User, Pass}, Vsn) ->
     end,
     auth_result(Metadata)
   catch
-    error : ?REASON({closed, _Stack}) when Vsn =:= 0 ->
+    error : ?REASON(closed) when Vsn =:= 0 ->
       %% in version 0 (bare sasl bytes)
       %% bad credentials result in a remote socket close
       %% turn it into a more informative error code
