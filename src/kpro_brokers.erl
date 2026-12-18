@@ -45,8 +45,8 @@
 -spec connect_any([endpoint()], config()) ->
         {ok, connection()} | {error, any()}.
 connect_any(Endpoints0, Config) ->
-  Endpoints = random_order(Endpoints0),
-  connect_any(Endpoints, Config, []).
+  Indexed = lists:zip(lists:seq(1, length(Endpoints0)), Endpoints0),
+  connect_any(random_order(Indexed), Config, []).
 
 %% @doc Evaluate given function with a connection to any of the nodes in
 %% in the given endpoints.
@@ -327,13 +327,13 @@ connect_discovered({Endpoint, Info}, Config) ->
   end.
 
 connect_any([], _Config, Errors) ->
-  {error, lists:reverse(Errors)};
-connect_any([{Host, Port} | Rest], Config, Errors) ->
+  {error, [Err || {_Idx, Err} <- lists:keysort(1, Errors)]};
+connect_any([{Idx, {Host, Port}} | Rest], Config, Errors) ->
   case kpro_connection:start(Host, Port, Config) of
     {ok, Connection} ->
       {ok, Connection};
     {error, Error} ->
-      connect_any(Rest, Config, [{{Host, Port}, Error} | Errors])
+      connect_any(Rest, Config, [{Idx, {{Host, Port}, Error}} | Errors])
   end.
 
 %% Avoid always pounding the first endpoint in bootstrapping list.

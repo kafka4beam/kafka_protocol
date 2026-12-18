@@ -11,7 +11,9 @@ all() -> [jmq, authenticate_v1, plain_final_token, authenticate_v0, raw,
           correlation_id, truncated, invalid_array, api_error,
           scram, bad_scram_signature, reauthentication,
           reauthentication_pipeline, callback_reauthentication_pipeline,
-          reauthentication_closed].
+          reauthentication_closed, api_versions_closed,
+          authenticate_closed_no_secret_leak, raw_scram_closed_single_stack,
+          connect_any_preserves_endpoint_order].
 
 init_per_testcase(_, Config) ->
   process_flag(trap_exit, true),
@@ -35,7 +37,11 @@ query_disabled(_) ->
       ok = kpro_connection:stop(Pid)
     end).
 raw_nonempty(_) -> failure(#{handshake => {0, 0}, raw_token => <<"unexpected">>}).
-raw_closed(_) -> failure(#{handshake => {0, 0}, raw_close => true}).
+raw_closed(_) ->
+  with_broker(#{handshake => {0, 0}, raw_close => true}, fun(Port) ->
+      ?assertMatch({error, {{sasl_auth_error, bad_credentials}, [_ | _]}},
+                   connect(Port, plain()))
+    end).
 capped_versions(_) -> success(#{handshake => {0, 5}, authenticate => {0, 5}}).
 incompatible_versions(_) ->
   lists:foreach(fun(Options) ->
@@ -137,6 +143,43 @@ reauthentication_closed(_) ->
                        Reason)
       after 1000 -> ct:fail(connection_not_stopped) end
     end).
+
+api_versions_closed(_) ->
+  with_broker(#{close_api_versions => true}, fun(Port) ->
+      {error, {Reason, Stack}} = connect(Port, undefined),
+      ?assertEqual({api_versions, closed}, Reason),
+      ?assert(is_list(Stack))
+    end).
+
+authenticate_closed_no_secret_leak(_) ->
+  with_broker(#{failure => closed}, fun(Port) ->
+      {error, {Reason, Stack} = Err} = connect(Port, plain()),
+      ?assertEqual({sasl_authenticate, closed}, Reason),
+      ?assert(is_list(Stack)),
+      Formatted = iolist_to_binary(io_lib:format("~p", [Err])),
+      ?assertEqual(nomatch, binary:match(Formatted, <<"test-password">>))
+    end).
+
+raw_scram_closed_single_stack(_) ->
+  with_broker(#{handshake => {0, 0}, mechanism => scram_sha_256, raw_close => true}, fun(Port) ->
+      {error, {Reason, Stack}} = connect(Port, {scram_sha_256, <<"test-user">>, <<"test-password">>}),
+      ?assertEqual({sasl_auth_error, closed}, Reason),
+      ?assertMatch([{kpro_lib, send_and_recv_raw, 4, _} | _], Stack)
+    end).
+
+connect_any_preserves_endpoint_order(_) ->
+  Ports = [unused_local_port() || _ <- lists:seq(1, 4)],
+  Endpoints = [{"127.0.0.1", P} || P <- Ports],
+  lists:foreach(fun(_) ->
+      {error, Errors} = kpro:connect_any(Endpoints, #{connect_timeout => 200}),
+      ?assertEqual(Endpoints, [Ep || {Ep, {econnrefused, _}} <- Errors])
+    end, lists:seq(1, 10)).
+
+unused_local_port() ->
+  {ok, LSock} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}]),
+  {ok, Port} = inet:port(LSock),
+  ok = gen_tcp:close(LSock),
+  Port.
 
 %% Queued and new requests must resume pipelining after each reauthentication.
 reauthentication_pipeline(_) ->
@@ -255,6 +298,8 @@ loop(Sock, Owner, Options) ->
       loop(Sock, Owner, NewOptions);
     {error, _} -> gen_tcp:close(Sock)
   end.
+respond(api_versions, 0, _Corr, _, Sock, _, #{close_api_versions := true} = Options) ->
+  ok = gen_tcp:close(Sock), Options;
 respond(api_versions, 0, Corr, _, Sock, _, Options) ->
   Entries = [<<Key:16, Min:16, Max:16>> || {Key, {Min, Max}} <-
       [{17, maps:get(handshake, Options, {0,1})}, {36, maps:get(authenticate, Options, {0,1})}]],

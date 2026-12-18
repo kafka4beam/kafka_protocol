@@ -581,7 +581,7 @@ reauthenticate(State) ->
   try
     sasl_authenticate(State)
   catch
-    error : {#kpro_req{api = API}, closed} ->
+    error : {API, closed} when is_atom(API) ->
       exit({shutdown, {sasl_reauthentication_failed, {API, closed}}})
   end.
 
