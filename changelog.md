@@ -1,3 +1,9 @@
+# Unreleased
+  - Report the Kafka API name instead of the full request record in
+    synchronous connection errors. Keep the outer connection error tuple.
+  - When all bootstrap connections fail, report their errors in the
+    configured endpoint order while still trying endpoints in random order.
+
 # 4.3.11
   - Exit with `{shutdown, {sasl_reauthentication_failed, {API, closed}}}` instead of crashing
     when the broker closes the socket during SASL reauthentication.
