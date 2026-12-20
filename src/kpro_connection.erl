@@ -209,12 +209,11 @@ init(Parent, Host, Port, Config) ->
       Requests = kpro_sent_reqs:new(),
       State0#state{requests = Requests, req_timeout = ReqTimeout}
     catch
-      error : Reason ?BIND_STACKTRACE(Stack) ->
-        ?GET_STACKTRACE(Stack),
+      error : Reason ->
         IsSsl = maps:get(ssl, Config, false),
         SaslOpt = get_sasl_opt(Config),
         ok = maybe_log_hint(Host, Port, Reason, IsSsl, SaslOpt),
-        proc_lib:init_fail(Parent, {error, {Reason, Stack}}, {exit, normal})
+        proc_lib:init_fail(Parent, {error, connect_error(Reason)}, {exit, normal})
     end,
   %% From now on, enter `{active, once}' mode
   %% NOTE: ssl doesn't support `{active, N}'
@@ -222,6 +221,15 @@ init(Parent, Host, Port, Config) ->
   Debug = sys:debug_options(maps:get(debug, Config, [])),
   proc_lib:init_ack(Parent, {ok, self()}),
   loop(State, Debug).
+
+%% Keep the cause first so callers can classify it independently of the stage.
+-spec connect_error(term()) -> {term(), connect | api_versions | sasl_handshake | sasl_authenticate}.
+connect_error({API, Reason}) when API =:= api_versions;
+                                 API =:= sasl_handshake;
+                                 API =:= sasl_authenticate ->
+  {Reason, API};
+connect_error(Reason) ->
+  {Reason, connect}.
 
 %% Connect to the given endpoint, then initialize connection.
 %% Raise an error exception for any failure.
@@ -581,7 +589,7 @@ reauthenticate(State) ->
   try
     sasl_authenticate(State)
   catch
-    error : {API, closed} when is_atom(API) ->
+    error : {API, closed} when API =:= sasl_handshake; API =:= sasl_authenticate ->
       exit({shutdown, {sasl_reauthentication_failed, {API, closed}}})
   end.
 

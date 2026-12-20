@@ -351,6 +351,9 @@ send(ConnectionPid, Request) when is_pid(ConnectionPid) ->
   kpro_connection:send(ConnectionPid, Request).
 
 %% @doc Connect to the given endpoint.
+%% Connection setup failures return `{error, {Reason, Stage}}'. The stage is
+%% `api_versions', `sasl_handshake' or `sasl_authenticate' for a failed
+%% Kafka exchange, and `connect' for other setup errors.
 %% NOTE: Connection process is linked to caller unless `nolink => true'
 %%       is set in connection config
 -spec connect(endpoint(), conn_config()) -> {ok, connection()} | {error, any()}.
@@ -361,6 +364,8 @@ connect(Endpoint, ConnConfig) ->
   end.
 
 %% @doc Connect to any of the endpoints in the given list.
+%% If all attempts fail, return `{error, [{Endpoint, {Reason, Stage}}]}'.
+%% See `connect/2' for the connection stages.
 %% NOTE: Connection process is linked to caller unless `nolink => true'
 %%       is set in connection config
 -spec connect_any([endpoint()], conn_config()) ->

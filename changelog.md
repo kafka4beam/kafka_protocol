@@ -1,8 +1,8 @@
 # 4.3.12
-  - Report the Kafka API name instead of the full request record in
-    synchronous connection errors. Keep the outer connection error tuple.
-  - When all bootstrap connections fail, report their errors in the
-    configured endpoint order while still trying endpoints in random order.
+  - Connection setup errors now report `{Reason, Stage}` instead of
+    `{Reason, Stacktrace}`. The stage is the failed Kafka API name or
+    `connect` for other setup errors. For example, a version probe timeout
+    returns `{error, {timeout, api_versions}}` without the request record.
 
 # 4.3.11
   - Exit with `{shutdown, {sasl_reauthentication_failed, {API, closed}}}` instead of crashing

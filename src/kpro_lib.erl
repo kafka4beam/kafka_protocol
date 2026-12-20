@@ -64,18 +64,15 @@ send_and_recv_raw(Req, Sock, Mod, Timeout) ->
              gen_tcp -> inet:setopts(Sock, Opts);
              ssl -> ssl:setopts(Sock, Opts)
            end,
-  case SetRes of
-    ok -> ok;
-    {error, SetReason} -> erlang:error(SetReason)
-  end,
-  case Mod:send(Sock, Req) of
-    ok -> ok;
-    {error, SendReason} -> erlang:error(SendReason)
-  end,
+  ok = check_socket_result(SetRes),
+  ok = check_socket_result(Mod:send(Sock, Req)),
   case Mod:recv(Sock, _Len = 0, Timeout) of
     {ok, Rsp} -> Rsp;
     {error, Reason} -> erlang:error(Reason)
   end.
+
+check_socket_result(ok) -> ok;
+check_socket_result({error, Reason}) -> erlang:error(Reason).
 
 %% @doc Send request to active = false socket, and wait for response.
 -spec send_and_recv(kpro:req(), port(), module(),
