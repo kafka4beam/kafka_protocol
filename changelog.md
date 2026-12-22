@@ -1,3 +1,12 @@
+# Unreleased
+  - Send the client software name and version in `ApiVersions` v3 (KIP-511),
+    so that brokers can report them, e.g. in the `connections` metric.
+    They default to `kafka-protocol` and the version of the `kafka_protocol` application,
+    and can be set with the new connection config `client_software_name` and `client_software_version`.
+    A broker that does not support v3 replies with `unsupported_version`, then the query is retried with v0.
+  - Decode `ApiVersions` v3 responses, whose header has no tagged fields,
+    and decode an `unsupported_version` reply to any `ApiVersions` version with the v0 schema.
+
 # 4.3.12
   - Connection setup errors now report `{Reason, Stage}` instead of
     `{Reason, Stacktrace}`. The stage is the failed Kafka API name or

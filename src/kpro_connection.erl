@@ -54,6 +54,8 @@
 
 -type cfg_key() :: connect_timeout
                  | client_id
+                 | client_software_name
+                 | client_software_version
                  | extra_sock_opts
                  | debug
                  | nolink
@@ -70,6 +72,11 @@
 %% <ul>
 %%  <li>`connection_timeout': timeout (in ms) for the initial connection, defaults to 5 seconds</li>
 %%  <li>`client_id': string representing the client in Kafka, defaults to "kpro-client"</li>
+%%  <li>`client_software_name': name of the client software, sent to Kafka in the
+%%       `ApiVersionsRequest' (KIP-511) so that brokers can report it, defaults to "kafka-protocol";
+%%       it may contain only letters, digits, `-' and `.', and must start and end with a letter or digit</li>
+%%  <li>`client_software_version': version of the client software, sent the same way and with the same
+%%       restrictions as `client_software_name', defaults to the version of the `kafka_protocol' application</li>
 %%  <li>`extra_sock_opts': extra options passed down to `gen_tpc', defaults to [].
 %%       Without an address family option (e.g. `inet' or `inet6'),
 %%       an IP address host is connected with its own family, and a hostname
@@ -117,7 +124,8 @@
 -spec all_cfg_keys() -> [cfg_key()].
 all_cfg_keys() ->
   [ connect_timeout, debug, client_id, request_timeout, sasl, ssl,
-    nolink, query_api_versions, extra_sock_opts
+    nolink, query_api_versions, extra_sock_opts,
+    client_software_name, client_software_version
   ].
 
 %% @doc Connect to the given endpoint.
@@ -331,14 +339,34 @@ init_connection(#state{ client_id = ClientId
   Versions =
     case Config of
       #{query_api_versions := false} -> ?undef;
-      _ -> query_api_versions(NewSock, Mod, ClientId, Deadline)
+      _ -> query_api_versions(NewSock, Mod, ClientId, Config, Deadline)
     end,
   State1 = State#state{mod = Mod, sock = NewSock, api_vsns = Versions},
   sasl_authenticate(State1, fun kpro_sasl:auth_with_stage/8).
 
-query_api_versions(Sock, Mod, ClientId, Deadline) ->
+%% Send ApiVersions v3 with the client software name and version (KIP-511),
+%% so that the broker can report them, e.g. in its metrics.
+%% A broker that does not support v3 replies with `unsupported_version',
+%% then the query is retried with v0, which every broker supports.
+query_api_versions(Sock, Mod, ClientId, Config, Deadline) ->
+  Fields = [ {client_software_name, get_client_software_name(Config)}
+           , {client_software_version, get_client_software_version(Config)}
+           ],
+  Req = kpro_req_lib:make(api_versions, 3, Fields),
+  Rsp = kpro_lib:send_and_recv(Req, Sock, Mod, ClientId, timeout(Deadline)),
+  case find(error_code, Rsp) of
+    ?unsupported_version ->
+      query_api_versions_v0(Sock, Mod, ClientId, Deadline);
+    _ ->
+      api_versions(Rsp)
+  end.
+
+query_api_versions_v0(Sock, Mod, ClientId, Deadline) ->
   Req = kpro_req_lib:make(api_versions, 0, []),
   Rsp = kpro_lib:send_and_recv(Req, Sock, Mod, ClientId, timeout(Deadline)),
+  api_versions(Rsp).
+
+api_versions(Rsp) ->
   ErrorCode = find(error_code, Rsp),
   case ErrorCode =:= ?no_error of
     true ->
@@ -821,6 +849,43 @@ get_client_id(Config) ->
     true -> atom_to_binary(ClientId, utf8);
     false -> ClientId
   end.
+
+get_client_software_name(Config) ->
+  Name = maps:get(client_software_name, Config, <<"kafka-protocol">>),
+  ensure_client_software(client_software_name, Name).
+
+%% Defaults to the version of the kafka_protocol application.
+get_client_software_version(#{client_software_version := Version}) ->
+  ensure_client_software(client_software_version, Version);
+get_client_software_version(_Config) ->
+  case application:get_key(kafka_protocol, vsn) of
+    {ok, Vsn} ->
+      Version = unicode:characters_to_binary(Vsn),
+      case is_client_software(Version) of
+        true -> Version;
+        false -> <<"unknown">>
+      end;
+    undefined ->
+      <<"unknown">>
+  end.
+
+%% Brokers reject an ApiVersions request whose client software name
+%% or version does not match this pattern.
+ensure_client_software(Key, Value0) ->
+  Value = case is_atom(Value0) of
+            true -> atom_to_binary(Value0, utf8);
+            false -> unicode:characters_to_binary(Value0)
+          end,
+  case is_client_software(Value) of
+    true -> Value;
+    false -> erlang:error({bad_config, Key, Value0})
+  end.
+
+is_client_software(Value) when is_binary(Value) ->
+  re:run(Value, "^[a-zA-Z0-9](?:[a-zA-Z0-9\\-.]*[a-zA-Z0-9])?$",
+         [{capture, none}]) =:= match;
+is_client_software(_) ->
+  false.
 
 find(FieldName, Struct) -> kpro_lib:find(FieldName, Struct).
 

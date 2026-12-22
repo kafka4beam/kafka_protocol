@@ -14,7 +14,9 @@ all() -> [jmq, authenticate_v1, plain_final_token, authenticate_v0, raw,
           reauthentication_pipeline, callback_reauthentication_pipeline,
           reauthentication_closed, api_versions_closed,
           authenticate_closed_no_secret_leak, raw_scram_closed_no_stack,
-          connect_any_refused].
+          connect_any_refused,
+          client_software, client_software_config, client_software_fallback,
+          client_software_v3_error, client_software_bad_config].
 
 init_per_testcase(_, Config) ->
   process_flag(trap_exit, true),
@@ -76,6 +78,55 @@ callback_legacy(_) ->
       after 1000 -> ct:fail(no_legacy_callback) end,
       ok = kpro_connection:stop(Pid)
     end).
+
+%% ApiVersions v3 carries the client software name and version (KIP-511).
+client_software(_) ->
+  with_broker(#{api_versions_v3 => true, handshake => {0, 5}}, fun(Port) ->
+      %% A release loads the application, so the version defaults to its vsn.
+      _ = application:load(kafka_protocol),
+      {ok, Pid} = connect(Port, plain()),
+      {ok, Vsn} = application:get_key(kafka_protocol, vsn),
+      Expected = unicode:characters_to_binary(Vsn),
+      receive {client_software, Name, Version} ->
+          ?assertEqual({<<"kafka-protocol">>, Expected}, {Name, Version})
+      after 1000 -> ct:fail(no_client_software) end,
+      Events = flush_events(),
+      ?assertEqual([{request, api_versions, 3}],
+                   [E || {request, api_versions, _} = E <- Events]),
+      %% The versions come from the v3 response.
+      ?assert(lists:member({request, sasl_handshake, 1}, Events)),
+      ok = kpro_connection:stop(Pid)
+    end).
+client_software_config(_) ->
+  with_broker(#{api_versions_v3 => true}, fun(Port) ->
+      {ok, Pid} = kpro_connection:start("127.0.0.1", Port,
+          #{sasl => plain(), client_software_name => brod,
+            client_software_version => "4.7.2"}),
+      receive {client_software, Name, Version} ->
+          ?assertEqual({<<"brod">>, <<"4.7.2">>}, {Name, Version})
+      after 1000 -> ct:fail(no_client_software) end,
+      ok = kpro_connection:stop(Pid)
+    end).
+%% A broker that does not support ApiVersions v3 is queried again with v0.
+client_software_fallback(_) ->
+  with_broker(#{}, fun(Port) ->
+      {ok, Pid} = connect(Port, plain()),
+      ?assertMatch({ok, #{sasl_handshake := {0, 1}}}, kpro:get_api_versions(Pid)),
+      ?assertEqual([{request, api_versions, 3}, {request, api_versions, 0}],
+                   [E || {request, api_versions, _} = E <- flush_events()]),
+      ok = kpro_connection:stop(Pid)
+    end).
+client_software_v3_error(_) ->
+  failure(#{api_versions_v3 => true, versions_v3_error => 42}).
+client_software_bad_config(_) ->
+  lists:foreach(fun(Config) ->
+      with_broker(#{api_versions_v3 => true}, fun(Port) ->
+          ?assertMatch({error, {{bad_config, _, _}, _}},
+                       kpro_connection:start("127.0.0.1", Port, Config#{sasl => plain()}))
+        end)
+    end, [#{client_software_name => <<"kafka_protocol">>},
+          #{client_software_version => <<"4.3.11+local">>},
+          #{client_software_name => <<>>}]).
 
 auth(Host, Sock, Vsn, Mod, ClientId, Timeout, {delegate, Opts}) ->
   kpro_sasl:auth(Host, Sock, Mod, ClientId, Timeout, Opts, Vsn, 1);
@@ -322,9 +373,22 @@ loop(Sock, Owner, Options) ->
   end.
 respond(api_versions, 0, _Corr, _, Sock, _, #{close_api_versions := true} = Options) ->
   ok = gen_tcp:close(Sock), Options;
+%% Without `api_versions_v3', answer like a broker that does not support
+%% ApiVersions v3: unsupported_version, with a v0 body.
+respond(api_versions, 3, Corr, Body, Sock, Owner, #{api_versions_v3 := true} = Options) ->
+  <<0, NameLen, Name:(NameLen - 1)/binary,
+    VsnLen, Vsn:(VsnLen - 1)/binary, 0>> = Body,
+  Owner ! {client_software, Name, Vsn},
+  Entries = [<<Key:16, Min:16, Max:16, 0>> || {Key, {Min, Max}} <- sasl_versions(Options)],
+  EC = maps:get(versions_v3_error, Options, 0),
+  %% The ApiVersions response header has no tagged fields, even in v3.
+  ok = gen_tcp:send(Sock, iolist_to_binary([<<Corr:32, EC:16, (length(Entries) + 1)>>,
+                                            Entries, <<0:32, 0>>])),
+  Options;
+respond(api_versions, 3, Corr, _, Sock, _, Options) ->
+  ok = gen_tcp:send(Sock, <<Corr:32, 35:16, 1:32, 18:16, 0:16, 2:16>>), Options;
 respond(api_versions, 0, Corr, _, Sock, _, Options) ->
-  Entries = [<<Key:16, Min:16, Max:16>> || {Key, {Min, Max}} <-
-      [{17, maps:get(handshake, Options, {0,1})}, {36, maps:get(authenticate, Options, {0,1})}]],
+  Entries = [<<Key:16, Min:16, Max:16>> || {Key, {Min, Max}} <- sasl_versions(Options)],
   Versions = iolist_to_binary(Entries),
   Default = <<0:16, (length(Entries)):32, Versions/binary>>,
   Body = maps:get(versions_body, Options, Default),
@@ -364,6 +428,9 @@ respond(metadata, 0, Corr, _, Sock, Owner, Options) ->
   timer:sleep(maps:get(metadata_delay, Options, 0)),
   ok = gen_tcp:send(Sock, <<Corr:32, 0:32, 0:32>>),
   Owner ! {response, metadata}, Options.
+
+sasl_versions(Options) ->
+  [{17, maps:get(handshake, Options, {0,1})}, {36, maps:get(authenticate, Options, {0,1})}].
 
 raw_auth(Sock, Options) ->
   {ok, Token} = gen_tcp:recv(Sock, 0, 1000),
