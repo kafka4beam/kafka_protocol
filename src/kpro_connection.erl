@@ -50,6 +50,7 @@
 
 -define(DEFAULT_CONNECT_TIMEOUT, timer:seconds(5)).
 -define(DEFAULT_REQUEST_TIMEOUT, timer:minutes(4)).
+-define(DEFAULT_CLIENT_SOFTWARE_NAME, <<"erlang-kafka-protocol">>).
 -define(SIZE_HEAD_BYTES, 4).
 
 -type cfg_key() :: connect_timeout
@@ -73,10 +74,11 @@
 %%  <li>`connection_timeout': timeout (in ms) for the initial connection, defaults to 5 seconds</li>
 %%  <li>`client_id': string representing the client in Kafka, defaults to "kpro-client"</li>
 %%  <li>`client_software_name': name of the client software, sent to Kafka in the
-%%       `ApiVersionsRequest' (KIP-511) so that brokers can report it, defaults to "kafka-protocol";
+%%       `ApiVersionsRequest' (KIP-511) so that brokers can report it, defaults to "erlang-kafka-protocol";
 %%       it may contain only letters, digits, `-' and `.', and must start and end with a letter or digit</li>
 %%  <li>`client_software_version': version of the client software, sent the same way and with the same
-%%       restrictions as `client_software_name', defaults to the version of the `kafka_protocol' application</li>
+%%       restrictions as `client_software_name', defaults to the version of the `kafka_protocol' application,
+%%       with each character it may not contain replaced with `-'</li>
 %%  <li>`extra_sock_opts': extra options passed down to `gen_tpc', defaults to [].
 %%       Without an address family option (e.g. `inet' or `inet6'),
 %%       an IP address host is connected with its own family, and a hostname
@@ -851,7 +853,7 @@ get_client_id(Config) ->
   end.
 
 get_client_software_name(Config) ->
-  Name = maps:get(client_software_name, Config, <<"kafka-protocol">>),
+  Name = maps:get(client_software_name, Config, ?DEFAULT_CLIENT_SOFTWARE_NAME),
   ensure_client_software(client_software_name, Name).
 
 %% Defaults to the version of the kafka_protocol application.
@@ -859,33 +861,47 @@ get_client_software_version(#{client_software_version := Version}) ->
   ensure_client_software(client_software_version, Version);
 get_client_software_version(_Config) ->
   case application:get_key(kafka_protocol, vsn) of
-    {ok, Vsn} ->
-      Version = unicode:characters_to_binary(Vsn),
-      case is_client_software(Version) of
-        true -> Version;
-        false -> <<"unknown">>
-      end;
-    undefined ->
-      <<"unknown">>
+    {ok, Vsn} -> client_software_version(Vsn);
+    undefined -> <<"unknown">> %% the application is not loaded
+  end.
+
+%% The application version is not a valid client software version when it is
+%% not built from a tag, e.g. "4.3.11+build.508.ref2fd144e".
+client_software_version(Vsn) ->
+  Version = re:replace(Vsn, "[^a-zA-Z0-9.-]", "-", [global, {return, binary}]),
+  case is_client_software(Version) of
+    true -> Version;
+    false -> <<"unknown">>
   end.
 
 %% Brokers reject an ApiVersions request whose client software name
 %% or version does not match this pattern.
-ensure_client_software(Key, Value0) ->
-  Value = case is_atom(Value0) of
-            true -> atom_to_binary(Value0, utf8);
-            false -> unicode:characters_to_binary(Value0)
-          end,
-  case is_client_software(Value) of
-    true -> Value;
-    false -> erlang:error({bad_config, Key, Value0})
+ensure_client_software(Key, Value) ->
+  case to_client_software(Value) of
+    {ok, Bin} -> Bin;
+    error -> erlang:error({bad_config, Key, Value})
   end.
 
-is_client_software(Value) when is_binary(Value) ->
-  re:run(Value, "^[a-zA-Z0-9](?:[a-zA-Z0-9\\-.]*[a-zA-Z0-9])?$",
-         [{capture, none}]) =:= match;
-is_client_software(_) ->
-  false.
+to_client_software(Value) when is_atom(Value) ->
+  to_client_software(atom_to_binary(Value, utf8));
+to_client_software(Value) when is_binary(Value) orelse is_list(Value) ->
+  try unicode:characters_to_binary(Value) of
+    Bin when is_binary(Bin) ->
+      case is_client_software(Bin) of
+        true -> {ok, Bin};
+        false -> error
+      end;
+    _ -> error
+  catch
+    error : badarg -> error
+  end;
+to_client_software(_) ->
+  error.
+
+%% `\z' and not `$', which also matches before a final newline.
+is_client_software(Value) ->
+  re:run(Value, "^[a-zA-Z0-9](?:[a-zA-Z0-9\\-.]*[a-zA-Z0-9])?\\z",
+         [{capture, none}]) =:= match.
 
 find(FieldName, Struct) -> kpro_lib:find(FieldName, Struct).
 
@@ -909,6 +925,14 @@ read_sasl_file_test_() ->
   [
      ?_assertError(#{reason := enoent}, Read("nosuchfile")),
      ?_assertError(#{reason := bad_format}, Read(BadFile))
+  ].
+
+client_software_version_test_() ->
+  [ ?_assertEqual(<<"4.3.11">>, client_software_version("4.3.11"))
+  , ?_assertEqual(<<"4.3.11-build.508.ref2fd144e">>,
+                  client_software_version("4.3.11+build.508.ref2fd144e"))
+  , ?_assertEqual(<<"4.3.11-rc1">>, client_software_version("4.3.11_rc1"))
+  , ?_assertEqual(<<"unknown">>, client_software_version("+"))
   ].
 
 insert_server_name_indication_test_() ->

@@ -86,9 +86,9 @@ client_software(_) ->
       _ = application:load(kafka_protocol),
       {ok, Pid} = connect(Port, plain()),
       {ok, Vsn} = application:get_key(kafka_protocol, vsn),
-      Expected = unicode:characters_to_binary(Vsn),
+      Expected = re:replace(Vsn, "[^a-zA-Z0-9.-]", "-", [global, {return, binary}]),
       receive {client_software, Name, Version} ->
-          ?assertEqual({<<"kafka-protocol">>, Expected}, {Name, Version})
+          ?assertEqual({<<"erlang-kafka-protocol">>, Expected}, {Name, Version})
       after 1000 -> ct:fail(no_client_software) end,
       Events = flush_events(),
       ?assertEqual([{request, api_versions, 3}],
@@ -121,12 +121,17 @@ client_software_v3_error(_) ->
 client_software_bad_config(_) ->
   lists:foreach(fun(Config) ->
       with_broker(#{api_versions_v3 => true}, fun(Port) ->
-          ?assertMatch({error, {{bad_config, _, _}, _}},
+          [{Key, Value}] = maps:to_list(Config),
+          ?assertMatch({error, {{bad_config, Key, Value}, _}},
                        kpro_connection:start("127.0.0.1", Port, Config#{sasl => plain()}))
         end)
     end, [#{client_software_name => <<"kafka_protocol">>},
+          #{client_software_name => <<"brod\n">>},
+          #{client_software_name => <<>>},
+          #{client_software_name => <<255>>},
           #{client_software_version => <<"4.3.11+local">>},
-          #{client_software_name => <<>>}]).
+          #{client_software_version => 42},
+          #{client_software_version => {4, 3, 11}}]).
 
 auth(Host, Sock, Vsn, Mod, ClientId, Timeout, {delegate, Opts}) ->
   kpro_sasl:auth(Host, Sock, Mod, ClientId, Timeout, Opts, Vsn, 1);

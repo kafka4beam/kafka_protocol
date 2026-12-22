@@ -1,7 +1,8 @@
-# Unreleased
+# 4.4.0
   - Send the client software name and version in `ApiVersions` v3 (KIP-511),
     so that brokers can report them, e.g. in the `connections` metric.
-    They default to `kafka-protocol` and the version of the `kafka_protocol` application,
+    They default to `erlang-kafka-protocol` and the version of the `kafka_protocol` application
+    (with `+`, `_` and other characters Kafka does not accept replaced with `-`),
     and can be set with the new connection config `client_software_name` and `client_software_version`.
     A broker that does not support v3 replies with `unsupported_version`, then the query is retried with v0.
   - Decode `ApiVersions` v3 responses, whose header has no tagged fields,
