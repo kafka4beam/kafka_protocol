@@ -129,6 +129,7 @@ client_software_bad_config(_) ->
           #{client_software_name => <<"brod\n">>},
           #{client_software_name => <<>>},
           #{client_software_name => <<255>>},
+          #{client_software_name => [<<"brod">>, foo]},
           #{client_software_version => <<"4.3.11+local">>},
           #{client_software_version => 42},
           #{client_software_version => {4, 3, 11}}]).
