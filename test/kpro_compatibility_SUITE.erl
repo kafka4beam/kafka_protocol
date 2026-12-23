@@ -16,7 +16,9 @@ all() -> [jmq, authenticate_v1, plain_final_token, authenticate_v0, raw,
           authenticate_closed_no_secret_leak, raw_scram_closed_no_stack,
           connect_any_refused,
           client_software, client_software_config, client_software_fallback,
-          client_software_v3_error, client_software_bad_config].
+          client_software_v3_error, client_software_bad_config,
+          closed_v3_fallback, reset_v3_fallback, pinned_v3_unsupported, pinned_v3_closed,
+          pinned_v0, bad_query_api_versions].
 
 init_per_testcase(_, Config) ->
   process_flag(trap_exit, true),
@@ -78,6 +80,60 @@ callback_legacy(_) ->
       after 1000 -> ct:fail(no_legacy_callback) end,
       ok = kpro_connection:stop(Pid)
     end).
+
+%% A broker that closes the connection on ApiVersions v3 is queried again
+%% with v0, on a new connection.
+closed_v3_fallback(_) ->
+  with_broker(#{close_v3 => true}, fun(Port) ->
+      {ok, Pid} = connect(Port, plain()),
+      ?assertMatch({ok, #{sasl_handshake := {0, 1}}}, kpro:get_api_versions(Pid)),
+      ?assertEqual([{request, api_versions, 3}, {request, api_versions, 0}],
+                   [E || {request, api_versions, _} = E <- flush_events()]),
+      ok = kpro_connection:stop(Pid)
+    end).
+%% A broker that resets the connection on ApiVersions v3 is queried again too.
+%% `gen_tcp' reports a reset as `closed', unless `show_econnreset' is set.
+reset_v3_fallback(_) ->
+  lists:foreach(fun(SockOpts) -> with_broker(#{reset_v3 => true}, fun(Port) ->
+      {ok, Pid} = kpro_connection:start("127.0.0.1", Port,
+          #{sasl => plain(), connect_timeout => 400, extra_sock_opts => SockOpts}),
+      ?assertMatch({ok, #{sasl_handshake := {0, 1}}}, kpro:get_api_versions(Pid)),
+      ?assertEqual([{request, api_versions, 3}, {request, api_versions, 0}],
+                   [E || {request, api_versions, _} = E <- flush_events()]),
+      ok = kpro_connection:stop(Pid)
+    end) end, [[], [{show_econnreset, true}]]).
+%% With a version number, only that version is sent, and errors are not retried.
+pinned_v3_unsupported(_) ->
+  with_broker(#{}, fun(Port) ->
+      ?assertMatch({error, {{failed_to_query_api_versions, unsupported_version}, _}},
+                   connect_query(Port, 3)),
+      ?assertEqual([{request, api_versions, 3}],
+                   [E || {request, api_versions, _} = E <- flush_events()])
+    end).
+pinned_v3_closed(_) ->
+  with_broker(#{close_v3 => true}, fun(Port) ->
+      ?assertEqual({error, {closed, api_versions}},
+                   connect_query(Port, 3)),
+      ?assertEqual([{request, api_versions, 3}],
+                   [E || {request, api_versions, _} = E <- flush_events()])
+    end).
+pinned_v0(_) ->
+  with_broker(#{api_versions_v3 => true}, fun(Port) ->
+      {ok, Pid} = connect_query(Port, 0),
+      ?assertEqual([{request, api_versions, 0}],
+                   [E || {request, api_versions, _} = E <- flush_events()]),
+      ok = kpro_connection:stop(Pid)
+    end).
+bad_query_api_versions(_) ->
+  lists:foreach(fun(Query) ->
+      with_broker(#{}, fun(Port) ->
+          ?assertMatch({error, {{bad_config, query_api_versions, Query}, _}},
+                       connect_query(Port, Query))
+        end)
+    end, [4, -1, foo]).
+connect_query(Port, Query) ->
+  kpro_connection:start("127.0.0.1", Port,
+      #{sasl => plain(), connect_timeout => 400, query_api_versions => Query}).
 
 %% ApiVersions v3 carries the client software name and version (KIP-511).
 client_software(_) ->
@@ -361,12 +417,18 @@ with_broker(Options, Fun) ->
   {ok, Listener} = gen_tcp:listen(0, [binary, {packet, 4}, {active, false}, {ip, {127,0,0,1}}]),
   {ok, Port} = inet:port(Listener),
   Owner = self(),
-  Broker = spawn_link(fun() ->
-      {ok, Sock} = gen_tcp:accept(Listener),
-      loop(Sock, Owner, Options)
-    end),
+  Broker = spawn_link(fun() -> accept_loop(Listener, Owner, Options) end),
   try Fun(Port)
   after gen_tcp:close(Listener), exit(Broker, shutdown) end.
+%% Accept the next connection when one is closed, e.g. to retry ApiVersions.
+accept_loop(Listener, Owner, Options) ->
+  case gen_tcp:accept(Listener) of
+    {ok, Sock} ->
+      loop(Sock, Owner, Options),
+      accept_loop(Listener, Owner, Options);
+    {error, _} ->
+      ok
+  end.
 loop(Sock, Owner, Options) ->
   case gen_tcp:recv(Sock, 0, 3000) of
     {ok, <<Key:16, Vsn:16, Corr0:32, Len:16, _Client:Len/binary, Body/binary>>} ->
@@ -378,6 +440,12 @@ loop(Sock, Owner, Options) ->
     {error, _} -> gen_tcp:close(Sock)
   end.
 respond(api_versions, 0, _Corr, _, Sock, _, #{close_api_versions := true} = Options) ->
+  ok = gen_tcp:close(Sock), Options;
+respond(api_versions, 3, _Corr, _, Sock, _, #{close_v3 := true} = Options) ->
+  ok = gen_tcp:close(Sock), Options;
+%% Closing with a zero linger timeout sends a TCP reset, as proxies often do.
+respond(api_versions, 3, _Corr, _, Sock, _, #{reset_v3 := true} = Options) ->
+  ok = inet:setopts(Sock, [{linger, {true, 0}}]),
   ok = gen_tcp:close(Sock), Options;
 %% Without `api_versions_v3', answer like a broker that does not support
 %% ApiVersions v3: unsupported_version, with a v0 body.

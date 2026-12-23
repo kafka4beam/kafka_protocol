@@ -4,7 +4,11 @@
     They default to `erlang-kafka-protocol` and the version of the `kafka_protocol` application
     (with `+`, `_` and other characters Kafka does not accept replaced with `-`),
     and can be set with the new connection config `client_software_name` and `client_software_version`.
-    A broker that does not support v3 replies with `unsupported_version`, then the query is retried with v0.
+    A broker that does not support v3 replies with `unsupported_version` or closes the connection,
+    then the query is retried with v0 (on a new connection if it was closed or reset).
+    A timeout or a v3 reply that does not decode is not retried.
+  - `query_api_versions` can also be an `ApiVersions` version number from 0 to 3:
+    only that version is sent, and any error fails the connection.
   - Decode `ApiVersions` v3 responses, whose header has no tagged fields,
     and decode an `unsupported_version` reply to any `ApiVersions` version with the v0 schema.
 
