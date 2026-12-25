@@ -211,9 +211,10 @@ init(Parent, Host, Port, Config) ->
     catch
       error : Reason ->
         IsSsl = maps:get(ssl, Config, false),
-        SaslOpt = get_sasl_opt(Config),
-        ok = maybe_log_hint(Host, Port, Reason, IsSsl, SaslOpt),
-        proc_lib:init_fail(Parent, {error, connect_error(Reason)}, {exit, normal})
+        SaslOpt = maps:get(sasl, Config, ?undef),
+        {Cause, _Stage} = Error = connect_error(Reason),
+        ok = maybe_log_hint(Host, Port, Cause, IsSsl, SaslOpt),
+        proc_lib:init_fail(Parent, {error, Error}, {exit, normal})
     end,
   %% From now on, enter `{active, once}' mode
   %% NOTE: ssl doesn't support `{active, N}'
@@ -224,6 +225,8 @@ init(Parent, Host, Port, Config) ->
 
 %% Keep the cause first so callers can classify it independently of the stage.
 -spec connect_error(term()) -> {term(), connect | api_versions | sasl_handshake | sasl_authenticate}.
+connect_error({failed_to_query_api_versions, _} = Reason) ->
+  {Reason, api_versions};
 connect_error({API, Reason}) when API =:= api_versions;
                                  API =:= sasl_handshake;
                                  API =:= sasl_authenticate ->
@@ -331,7 +334,7 @@ init_connection(#state{ client_id = ClientId
       _ -> query_api_versions(NewSock, Mod, ClientId, Deadline)
     end,
   State1 = State#state{mod = Mod, sock = NewSock, api_vsns = Versions},
-  sasl_authenticate(State1).
+  sasl_authenticate(State1, fun kpro_sasl:auth_with_stage/8).
 
 query_api_versions(Sock, Mod, ClientId, Deadline) ->
   Req = kpro_req_lib:make(api_versions, 0, []),
@@ -587,20 +590,19 @@ maybe_flush_backlog(#state{requests = Requests, backlog = Backlog} = State) ->
 %% report.
 reauthenticate(State) ->
   try
-    sasl_authenticate(State)
+    sasl_authenticate(State, fun kpro_sasl:auth/8)
   catch
     error : {API, closed} when API =:= sasl_handshake; API =:= sasl_authenticate ->
       exit({shutdown, {sasl_reauthentication_failed, {API, closed}}})
   end.
 
-sasl_authenticate(#state{client_id = ClientId, mod = Mod, sock = Sock, remote = {Host, _Port}, api_vsns = Versions, config = Config} = State) ->
+sasl_authenticate(#state{client_id = ClientId, mod = Mod, sock = Sock, remote = {Host, _Port}, api_vsns = Versions, config = Config} = State, Auth) ->
   Timeout = get_connect_timeout(Config),
   Deadline = deadline(Timeout),
   SaslOpts = get_sasl_opt(Config),
   {HandshakeVsn, AuthenticateVsn} = sasl_versions(SaslOpts, Versions),
   ok = setopts(Sock, Mod, [{active, false}]),
-  case kpro_sasl:auth(Host, Sock, Mod, ClientId,
-                      timeout(Deadline), SaslOpts, HandshakeVsn, AuthenticateVsn) of
+  case Auth(Host, Sock, Mod, ClientId, timeout(Deadline), SaslOpts, HandshakeVsn, AuthenticateVsn) of
     ok ->
       ok;
     {ok, ServerResponse} ->

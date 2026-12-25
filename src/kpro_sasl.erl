@@ -21,6 +21,7 @@
 
 -export([ auth/7
         , auth/8
+        , auth_with_stage/8
         ]).
 
 -include("kpro_private.hrl").
@@ -36,11 +37,20 @@
 auth(Host, Sock, Mod, ClientId, Timeout, Opts, HandshakeVsn) ->
   auth(Host, Sock, Mod, ClientId, Timeout, Opts, HandshakeVsn, 0).
 
-auth(_Host, _Sock, _Mod, _ClientId, _Timeout, ?undef, _Vsn, _AuthenticateVsn) ->
+auth(Host, Sock, Mod, ClientId, Timeout, Opts, HandshakeVsn, AuthenticateVsn) ->
+  try auth_with_stage(Host, Sock, Mod, ClientId, Timeout, Opts, HandshakeVsn, AuthenticateVsn)
+  catch
+    error : {API, {sasl_auth_error, _} = Reason} : Stack
+        when API =:= sasl_handshake; API =:= sasl_authenticate ->
+      erlang:raise(error, Reason, Stack)
+  end.
+
+%% Connection setup reports the Kafka API that returned a rejection.
+auth_with_stage(_Host, _Sock, _Mod, _ClientId, _Timeout, ?undef, _Vsn, _AuthenticateVsn) ->
   %% no auth
   ok;
-auth(Host, Sock, Mod, ClientId, Timeout,
-     {callback, ModuleName, Opts}, Vsn, _AuthenticateVsn) ->
+auth_with_stage(Host, Sock, Mod, ClientId, Timeout,
+                {callback, ModuleName, Opts}, Vsn, _AuthenticateVsn) ->
   case kpro_auth_backend:auth(ModuleName, Host, Sock, Vsn, Mod,
                               ClientId, Timeout, Opts) of
     ok ->
@@ -50,7 +60,7 @@ auth(Host, Sock, Mod, ClientId, Timeout,
     {error, Reason} ->
       ?ERROR(Reason)
   end;
-auth(_Host, Sock, Mod, ClientId, Timeout, Opts, HandshakeVsn, AuthenticateVsn) ->
+auth_with_stage(_Host, Sock, Mod, ClientId, Timeout, Opts, HandshakeVsn, AuthenticateVsn) ->
   Mechanism = mechanism(Opts),
   ok = handshake(Sock, Mod, Timeout, ClientId, Mechanism, HandshakeVsn),
   %% Tag raw exchange errors so v0 PLAIN can distinguish a closed socket.
@@ -76,7 +86,7 @@ auth(_Host, Sock, Mod, ClientId, Timeout, Opts, HandshakeVsn, AuthenticateVsn) -
                          _ -> #{session_lifetime_ms => kpro:find(session_lifetime_ms, Rsp)}
                        end,
             {kpro:find(auth_bytes, Rsp), Metadata};
-          false -> ?ERROR(kpro:find(error_message, Rsp))
+          false -> erlang:error({sasl_authenticate, ?REASON(kpro:find(error_message, Rsp))})
         end
     end,
   %% For version 0 handshake, the following auth request/responses
@@ -144,9 +154,9 @@ handshake(Sock, Mod, Timeout, ClientId, Mechanism, Vsn) ->
       Msg = io_lib:format("sasl mechanism ~s is not enabled in kafka, "
                           "enabled mechanism(s): ~s",
                           [Mechanism, cs(EnabledMechanisms)]),
-      ?ERROR(iolist_to_binary(Msg));
+      erlang:error({sasl_handshake, ?REASON(iolist_to_binary(Msg))});
     Other ->
-      ?ERROR(Other)
+      erlang:error({sasl_handshake, ?REASON(Other)})
   end.
 
 sasl_plain_token(User, Pass) ->

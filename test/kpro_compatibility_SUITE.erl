@@ -7,7 +7,8 @@
 
 all() -> [jmq, authenticate_v1, plain_final_token, authenticate_v0, raw,
           missing_versions, missing_authenticate, query_disabled, raw_nonempty, raw_closed, capped_versions, incompatible_versions, long_lifetime, callback_long_lifetime,
-          unauthenticated, callback, callback_legacy, legacy_auth, auth_error, closed, timeout,
+          unauthenticated, callback, callback_legacy, legacy_auth, auth_error,
+          handshake_error, missing_sasl_file, closed, timeout,
           correlation_id, truncated, invalid_array, api_error,
           scram, bad_scram_signature, reauthentication,
           reauthentication_pipeline, callback_reauthentication_pipeline,
@@ -96,8 +97,29 @@ legacy_auth(_) ->
       {ok, Sock} = gen_tcp:connect("127.0.0.1", Port, [binary, {packet, 4}, {active, false}]),
       ok = kpro_sasl:auth("127.0.0.1", Sock, gen_tcp, <<"test-client">>, 1000, plain(), 1),
       gen_tcp:close(Sock)
-    end) end, [<<>>, <<"final-token">>]).
-auth_error(_) -> failure(#{error => 58}).
+    end) end, [<<>>, <<"final-token">>]),
+  with_broker(#{authenticate => {0, 0}, error => 58}, fun(Port) ->
+      {ok, Sock} = gen_tcp:connect("127.0.0.1", Port, [binary, {packet, 4}, {active, false}]),
+      ?assertError({sasl_auth_error, <<>>},
+                   kpro_sasl:auth("127.0.0.1", Sock, gen_tcp, <<"test-client">>, 1000, plain(), 1)),
+      gen_tcp:close(Sock)
+    end).
+auth_error(_) ->
+  with_broker(#{error => 58}, fun(Port) ->
+      ?assertEqual({error, {{sasl_auth_error, <<>>}, sasl_authenticate}},
+                   connect(Port, plain()))
+    end).
+handshake_error(_) ->
+  with_broker(#{handshake_error => 34}, fun(Port) ->
+      ?assertEqual({error, {{sasl_auth_error, illegal_sasl_state}, sasl_handshake}},
+                   connect(Port, plain()))
+    end).
+missing_sasl_file(Config) ->
+  File = filename:join(proplists:get_value(priv_dir, Config), "missing-sasl-credentials"),
+  with_broker(#{}, fun(Port) ->
+      ?assertEqual({error, {#{reason => enoent, file => File}, connect}},
+                   kpro:connect({"127.0.0.1", Port}, #{sasl => {plain, File}, nolink => true}))
+    end).
 closed(_) -> failure(#{failure => closed}).
 timeout(_) ->
   with_broker(#{failure => timeout}, fun(Port) ->
@@ -106,7 +128,11 @@ timeout(_) ->
 correlation_id(_) -> failure(#{correlation_offset => 1}).
 truncated(_) -> failure(#{versions_body => <<0:16, 1:32, 17:16>>}).
 invalid_array(_) -> failure(#{versions_body => <<0:16, -1:32/signed>>}).
-api_error(_) -> failure(#{versions_body => <<35:16, 0:32>>}).
+api_error(_) ->
+  with_broker(#{versions_body => <<35:16, 0:32>>}, fun(Port) ->
+      ?assertEqual({error, {{failed_to_query_api_versions, unsupported_version}, api_versions}},
+                   connect(Port, plain()))
+    end).
 scram(_) ->
   lists:foreach(fun(Mechanism) ->
       success(#{mechanism => Mechanism, lifetime => 0}),
@@ -312,7 +338,8 @@ respond(sasl_handshake, Vsn, Corr, _, Sock, _, Options0) ->
   Options = Options0#{handshakes => maps:get(handshakes, Options0, 0) + 1},
   Mechanism = case maps:get(mechanism, Options, plain) of
       plain -> <<"PLAIN">>; scram_sha_256 -> <<"SCRAM-SHA-256">>; scram_sha_512 -> <<"SCRAM-SHA-512">> end,
-  ok = gen_tcp:send(Sock, <<Corr:32, 0:16, 1:32, (byte_size(Mechanism)):16, Mechanism/binary>>),
+  EC = maps:get(handshake_error, Options, 0),
+  ok = gen_tcp:send(Sock, <<Corr:32, EC:16, 1:32, (byte_size(Mechanism)):16, Mechanism/binary>>),
   case Vsn of
     0 -> raw_auth(Sock, Options);
     _ -> ok
