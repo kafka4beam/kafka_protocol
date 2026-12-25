@@ -1,3 +1,9 @@
+# 4.3.12
+  - Connection setup errors now report `{Reason, Stage}` instead of
+    `{Reason, Stacktrace}`. The stage is the failed Kafka API name or
+    `connect` for other setup errors. For example, a version probe timeout
+    returns `{error, {timeout, api_versions}}` without the request record.
+
 # 4.3.11
   - Exit with `{shutdown, {sasl_reauthentication_failed, {API, closed}}}` instead of crashing
     when the broker closes the socket during SASL reauthentication.

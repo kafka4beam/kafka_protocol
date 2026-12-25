@@ -53,14 +53,13 @@ auth(Host, Sock, Mod, ClientId, Timeout,
 auth(_Host, Sock, Mod, ClientId, Timeout, Opts, HandshakeVsn, AuthenticateVsn) ->
   Mechanism = mechanism(Opts),
   ok = handshake(Sock, Mod, Timeout, ClientId, Mechanism, HandshakeVsn),
-  %% Send and receive raw bytes
+  %% Tag raw exchange errors so v0 PLAIN can distinguish a closed socket.
   SendRecvRaw =
     fun(Req) ->
         try {kpro_lib:send_and_recv_raw(Req, Sock, Mod, Timeout), undefined}
         catch
-          error : Reason ?BIND_STACKTRACE(Stack) ->
-            ?GET_STACKTRACE(Stack),
-            ?ERROR({Reason, Stack})
+          error : Reason : Stack ->
+            erlang:raise(error, ?REASON(Reason), Stack)
         end
     end,
   %% Embed raw bytes in auth_bytes field.
@@ -102,7 +101,7 @@ do_auth(SendRecv, {plain, User, Pass}, Vsn) ->
     end,
     auth_result(Metadata)
   catch
-    error : ?REASON({closed, _Stack}) when Vsn =:= 0 ->
+    error : ?REASON(closed) when Vsn =:= 0 ->
       %% in version 0 (bare sasl bytes)
       %% bad credentials result in a remote socket close
       %% turn it into a more informative error code

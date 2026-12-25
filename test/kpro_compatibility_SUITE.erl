@@ -11,7 +11,9 @@ all() -> [jmq, authenticate_v1, plain_final_token, authenticate_v0, raw,
           correlation_id, truncated, invalid_array, api_error,
           scram, bad_scram_signature, reauthentication,
           reauthentication_pipeline, callback_reauthentication_pipeline,
-          reauthentication_closed].
+          reauthentication_closed, api_versions_closed,
+          authenticate_closed_no_secret_leak, raw_scram_closed_no_stack,
+          connect_any_refused].
 
 init_per_testcase(_, Config) ->
   process_flag(trap_exit, true),
@@ -35,7 +37,11 @@ query_disabled(_) ->
       ok = kpro_connection:stop(Pid)
     end).
 raw_nonempty(_) -> failure(#{handshake => {0, 0}, raw_token => <<"unexpected">>}).
-raw_closed(_) -> failure(#{handshake => {0, 0}, raw_close => true}).
+raw_closed(_) ->
+  with_broker(#{handshake => {0, 0}, raw_close => true}, fun(Port) ->
+      ?assertMatch({error, {{sasl_auth_error, bad_credentials}, connect}},
+                   connect(Port, plain()))
+    end).
 capped_versions(_) -> success(#{handshake => {0, 5}, authenticate => {0, 5}}).
 incompatible_versions(_) ->
   lists:foreach(fun(Options) ->
@@ -93,7 +99,10 @@ legacy_auth(_) ->
     end) end, [<<>>, <<"final-token">>]).
 auth_error(_) -> failure(#{error => 58}).
 closed(_) -> failure(#{failure => closed}).
-timeout(_) -> failure(#{failure => timeout}).
+timeout(_) ->
+  with_broker(#{failure => timeout}, fun(Port) ->
+      ?assertEqual({error, {timeout, sasl_authenticate}}, connect(Port, plain()))
+    end).
 correlation_id(_) -> failure(#{correlation_offset => 1}).
 truncated(_) -> failure(#{versions_body => <<0:16, 1:32, 17:16>>}).
 invalid_array(_) -> failure(#{versions_body => <<0:16, -1:32/signed>>}).
@@ -137,6 +146,36 @@ reauthentication_closed(_) ->
                        Reason)
       after 1000 -> ct:fail(connection_not_stopped) end
     end).
+
+api_versions_closed(_) ->
+  with_broker(#{close_api_versions => true}, fun(Port) ->
+      ?assertEqual({error, {closed, api_versions}}, connect(Port, undefined))
+    end).
+
+authenticate_closed_no_secret_leak(_) ->
+  with_broker(#{failure => closed}, fun(Port) ->
+      {error, Err} = connect(Port, plain()),
+      ?assertEqual({closed, sasl_authenticate}, Err),
+      Formatted = iolist_to_binary(io_lib:format("~p", [Err])),
+      ?assertEqual(nomatch, binary:match(Formatted, <<"test-password">>))
+    end).
+
+raw_scram_closed_no_stack(_) ->
+  with_broker(#{handshake => {0, 0}, mechanism => scram_sha_256, raw_close => true}, fun(Port) ->
+      ?assertEqual({error, {{sasl_auth_error, closed}, connect}},
+                   connect(Port, {scram_sha_256, <<"test-user">>, <<"test-password">>}))
+    end).
+
+connect_any_refused(_) ->
+  Endpoint = {"127.0.0.1", unused_local_port()},
+  ?assertEqual({error, [{Endpoint, {econnrefused, connect}}]},
+               kpro:connect_any([Endpoint], #{connect_timeout => 200})).
+
+unused_local_port() ->
+  {ok, LSock} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}]),
+  {ok, Port} = inet:port(LSock),
+  ok = gen_tcp:close(LSock),
+  Port.
 
 %% Queued and new requests must resume pipelining after each reauthentication.
 reauthentication_pipeline(_) ->
@@ -255,6 +294,8 @@ loop(Sock, Owner, Options) ->
       loop(Sock, Owner, NewOptions);
     {error, _} -> gen_tcp:close(Sock)
   end.
+respond(api_versions, 0, _Corr, _, Sock, _, #{close_api_versions := true} = Options) ->
+  ok = gen_tcp:close(Sock), Options;
 respond(api_versions, 0, Corr, _, Sock, _, Options) ->
   Entries = [<<Key:16, Min:16, Max:16>> || {Key, {Min, Max}} <-
       [{17, maps:get(handshake, Options, {0,1})}, {36, maps:get(authenticate, Options, {0,1})}]],

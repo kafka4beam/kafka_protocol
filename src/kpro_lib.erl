@@ -60,15 +60,19 @@ produce_api_vsn_to_magic_vsn(V) ->
 -spec send_and_recv_raw(iodata(), port(), module(), timeout()) -> binary().
 send_and_recv_raw(Req, Sock, Mod, Timeout) ->
   Opts = [{active, false}],
-  case Mod of
-    gen_tcp -> ok = inet:setopts(Sock, Opts);
-    ssl -> ok = ssl:setopts(Sock, Opts)
-  end,
-  ok = Mod:send(Sock, Req),
+  SetRes = case Mod of
+             gen_tcp -> inet:setopts(Sock, Opts);
+             ssl -> ssl:setopts(Sock, Opts)
+           end,
+  ok = check_socket_result(SetRes),
+  ok = check_socket_result(Mod:send(Sock, Req)),
   case Mod:recv(Sock, _Len = 0, Timeout) of
     {ok, Rsp} -> Rsp;
     {error, Reason} -> erlang:error(Reason)
   end.
+
+check_socket_result(ok) -> ok;
+check_socket_result({error, Reason}) -> erlang:error(Reason).
 
 %% @doc Send request to active = false socket, and wait for response.
 -spec send_and_recv(kpro:req(), port(), module(),
@@ -86,7 +90,7 @@ send_and_recv(#kpro_req{api = API, vsn = Vsn} = Req,
   catch
     error : Reason ?BIND_STACKTRACE(Stack) ->
       ?GET_STACKTRACE(Stack),
-      erlang:raise(error, {Req, Reason}, Stack)
+      erlang:raise(error, {API, Reason}, Stack)
   end.
 
 %% @doc Function pipeline.
