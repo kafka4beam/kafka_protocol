@@ -102,14 +102,6 @@
 -define(KAFKA_1_1, 110).
 -define(KAFKA_2_1, 210).
 
--ifdef(OTP_RELEASE).
--define(BIND_STACKTRACE(Var), :Var).
--define(GET_STACKTRACE(Var), ok).
--else.
--define(BIND_STACKTRACE(Var),).
--define(GET_STACKTRACE(Var), Var = erlang:get_stacktrace()).
--endif.
-
 -ifndef(OLD_TIME_UNITS).
 -define(millisecond, millisecond).
 -else.
