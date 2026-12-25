@@ -375,8 +375,7 @@ query_api_versions(Sock, Mod, ClientId, Config, auto, Deadline) ->
   catch
     error : {failed_to_query_api_versions, ?unsupported_version} ->
       query_api_versions(Sock, Mod, ClientId, Config, 0, Deadline);
-    error : {api_versions, Reason} = Error ?BIND_STACKTRACE(Stack) ->
-      ?GET_STACKTRACE(Stack),
+    error : {api_versions, Reason} = Error : Stack ->
       case is_closed(Reason) of
         true ->
           _ = Mod:close(Sock),
@@ -390,13 +389,13 @@ query_api_versions(Sock, Mod, ClientId, Config, Vsn, Deadline) ->
   Rsp = kpro_lib:send_and_recv(Req, Sock, Mod, ClientId, timeout(Deadline)),
   api_versions(Rsp).
 
-%% The socket was closed or reset while sending or receiving:
-%% `recv' returns the reason, and a failed `send' makes `ok = Mod:send(..)' a badmatch.
-%% `gen_tcp' reports a reset as `closed', unless `show_econnreset' is set.
+%% The socket was closed or reset while sending or receiving.
+%% `gen_tcp' reports a reset as `closed', unless `show_econnreset' is set,
+%% and an operation on a socket that is already closed can fail with `einval'.
 is_closed(closed) -> true;
 is_closed(econnreset) -> true;
 is_closed(epipe) -> true;
-is_closed({badmatch, {error, Reason}}) -> is_closed(Reason);
+is_closed(einval) -> true;
 is_closed(_) -> false.
 
 api_versions_fields(Config, 3) ->
@@ -975,13 +974,9 @@ read_sasl_file_test_() ->
   ].
 
 is_closed_test_() ->
-  [ ?_assert(is_closed(R)) || R <- [closed, econnreset, epipe,
-                                    {badmatch, {error, closed}},
-                                    {badmatch, {error, econnreset}},
-                                    {badmatch, {error, epipe}}]
+  [ ?_assert(is_closed(R)) || R <- [closed, econnreset, epipe, einval]
   ] ++
-  [ ?_assertNot(is_closed(R)) || R <- [timeout, {badmatch, {error, timeout}},
-                                       {badmatch, ok}, nxdomain]
+  [ ?_assertNot(is_closed(R)) || R <- [timeout, nxdomain, {badmatch, {error, closed}}]
   ].
 
 client_software_version_test_() ->

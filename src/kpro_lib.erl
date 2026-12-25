@@ -16,6 +16,9 @@
 
 -module(kpro_lib).
 
+%% `maybe' is enabled by default from OTP 27.
+-feature(maybe_expr, enable).
+
 -export([ copy_bytes/2
         , decode/2
         , decode_corr_id/1
@@ -57,22 +60,21 @@ produce_api_vsn_to_magic_vsn(V) ->
   end.
 
 %% @doc Send a raw packet to broker and wait for response raw packet.
+%% Raise the reason of a failure, e.g. `closed' or `timeout'.
 -spec send_and_recv_raw(iodata(), port(), module(), timeout()) -> binary().
 send_and_recv_raw(Req, Sock, Mod, Timeout) ->
   Opts = [{active, false}],
-  SetRes = case Mod of
-             gen_tcp -> inet:setopts(Sock, Opts);
-             ssl -> ssl:setopts(Sock, Opts)
-           end,
-  ok = check_socket_result(SetRes),
-  ok = check_socket_result(Mod:send(Sock, Req)),
-  case Mod:recv(Sock, _Len = 0, Timeout) of
-    {ok, Rsp} -> Rsp;
+  maybe
+    ok ?= case Mod of
+            gen_tcp -> inet:setopts(Sock, Opts);
+            ssl -> ssl:setopts(Sock, Opts)
+          end,
+    ok ?= Mod:send(Sock, Req),
+    {ok, Rsp} ?= Mod:recv(Sock, _Len = 0, Timeout),
+    Rsp
+  else
     {error, Reason} -> erlang:error(Reason)
   end.
-
-check_socket_result(ok) -> ok;
-check_socket_result({error, Reason}) -> erlang:error(Reason).
 
 %% @doc Send request to active = false socket, and wait for response.
 -spec send_and_recv(kpro:req(), port(), module(),
