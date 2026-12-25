@@ -86,7 +86,7 @@
 %%       Add `inet' to use IPv4 only, or `inet6' to use IPv6 only.</li>
 %%  <li>`debug': debugging mode, defaults to false</li>
 %%  <li>`nolink': whether not to link the `kpro_connection' process to the caller, defaults to false</li>
-%%  <li>`query_api_version': whether to query Kafka for supported API versions at the beginning,
+%%  <li>`query_api_versions': whether to query Kafka for supported API versions at the beginning,
 %%       so that `kpro' can use newer APIs; the `ApiVersionRequest' was introduced in Kafka 0.10,
 %%       so set this to false when using an older version of Kafka; defaults to true.
 %%       With true, `ApiVersionRequest' v3 is sent, which carries `client_software_name' and
