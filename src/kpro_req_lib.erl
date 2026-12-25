@@ -503,8 +503,7 @@ encode_struct(API, Vsn, Fields) when ?IS_STRUCT_DATA(Fields) ->
   try
     enc_struct(Schema, Fields, [{API, Vsn}])
   catch
-    throw : ?FIELD_ENCODE_ERROR(Reason, Stack) ?BIND_STACKTRACE(Trace) ->
-      ?GET_STACKTRACE(Trace),
+    throw : ?FIELD_ENCODE_ERROR(Reason, Stack) : Trace ->
       erlang:raise(error, {Reason, Stack, Fields}, Trace)
   end;
 encode_struct(_API, _Vsn, IoData) ->
@@ -552,8 +551,7 @@ enc_struct_field(Primitive, Value, Stack) when is_atom(Primitive) ->
   try
     encode(Primitive, Value)
   catch
-    error : Reason ?BIND_STACKTRACE(Trace) ->
-      ?GET_STACKTRACE(Trace),
+    error : Reason : Trace ->
       erlang:raise(throw, ?FIELD_ENCODE_ERROR(Reason, Stack), Trace)
   end.
 

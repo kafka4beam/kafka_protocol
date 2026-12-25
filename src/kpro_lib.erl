@@ -88,8 +88,7 @@ send_and_recv(#kpro_req{api = API, vsn = Vsn} = Req,
       kpro_rsp_lib:decode(API, Vsn, Body, _DummyRef = false),
     Msg
   catch
-    error : Reason ?BIND_STACKTRACE(Stack) ->
-      ?GET_STACKTRACE(Stack),
+    error : Reason : Stack ->
       erlang:raise(error, {API, Reason}, Stack)
   end.
 
@@ -315,8 +314,7 @@ with_timeout(F0, Timeout) ->
           try
             {normal, F0()}
           catch
-            C : E ?BIND_STACKTRACE(Stack) ->
-              ?GET_STACKTRACE(Stack),
+            C : E : Stack ->
               CrashContext = {C, E, Stack},
               {exception, CrashContext}
           end,

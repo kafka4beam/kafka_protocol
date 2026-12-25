@@ -41,12 +41,11 @@ decode(API, Vsn, Body0, Ref) ->
   {Message, Rest} =
     try
       decode_struct(API, Vsn, Body)
-    catch error : E ?BIND_STACKTRACE(Stack) ->
+    catch error : E : Stack ->
       Context = [ {api, API}
                 , {vsn, Vsn}
                 , {body, Body}
                 ],
-      ?GET_STACKTRACE(Stack),
       erlang:raise(error, {E, Context}, Stack)
     end,
   %% ApiVersions v0 can carry fields from a newer response schema.
@@ -106,8 +105,7 @@ dec_struct_field(Primitive, DecodeStack, Bin) when is_atom(Primitive) ->
   try
     dec(Primitive, Bin)
   catch
-    error : Reason ?BIND_STACKTRACE(CallStack) ->
-      ?GET_STACKTRACE(CallStack),
+    error : Reason : CallStack ->
       erlang:raise(error, {Primitive, Bin, DecodeStack, Reason}, CallStack)
   end.
 
