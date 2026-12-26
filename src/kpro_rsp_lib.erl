@@ -22,13 +22,23 @@
 -include("kpro_private.hrl").
 
 -define(IS_STRUCT_SCHEMA(Schema), is_list(Schema)).
+%% Wire value of the unsupported_version error code.
+-define(UNSUPPORTED_VERSION_CODE, 35).
 
 %% @doc Decode message body binary (without the leading 4-byte correlation ID).
 -spec decode(kpro:api(), kpro:vsn(), binary(),
              false | reference()) -> kpro:rsp().
+decode(api_versions, Vsn, <<?UNSUPPORTED_VERSION_CODE:16/signed, _/binary>> = Body, Ref)
+  when Vsn > 0 ->
+  %% A broker that does not support the requested ApiVersions version
+  %% replies with a v0 body, which lists the versions it supports (KIP-511).
+  Rsp = decode(api_versions, 0, Body, Ref),
+  Rsp#kpro_rsp{vsn = Vsn};
 decode(API, Vsn, Body0, Ref) ->
   Body =
-    case Vsn >= kpro_schema:min_flexible_vsn(API) of
+    %% The ApiVersions response header has no tagged fields,
+    %% even in flexible versions, so that a client can always parse it.
+    case Vsn >= kpro_schema:min_flexible_vsn(API) andalso API =/= api_versions of
       true ->
         %% Discard tagged feilds for response header for now
         %% As it currently not used and there is no clear plan

@@ -50,10 +50,13 @@
 
 -define(DEFAULT_CONNECT_TIMEOUT, timer:seconds(5)).
 -define(DEFAULT_REQUEST_TIMEOUT, timer:minutes(4)).
+-define(DEFAULT_CLIENT_SOFTWARE_NAME, <<"erlang-kafka-protocol">>).
 -define(SIZE_HEAD_BYTES, 4).
 
 -type cfg_key() :: connect_timeout
                  | client_id
+                 | client_software_name
+                 | client_software_version
                  | extra_sock_opts
                  | debug
                  | nolink
@@ -70,6 +73,12 @@
 %% <ul>
 %%  <li>`connection_timeout': timeout (in ms) for the initial connection, defaults to 5 seconds</li>
 %%  <li>`client_id': string representing the client in Kafka, defaults to "kpro-client"</li>
+%%  <li>`client_software_name': name of the client software, sent to Kafka in the
+%%       `ApiVersionsRequest' (KIP-511) so that brokers can report it, defaults to "erlang-kafka-protocol";
+%%       it may contain only letters, digits, `-' and `.', and must start and end with a letter or digit</li>
+%%  <li>`client_software_version': version of the client software, sent the same way and with the same
+%%       restrictions as `client_software_name', defaults to the version of the `kafka_protocol' application,
+%%       with each character it may not contain replaced with `-'</li>
 %%  <li>`extra_sock_opts': extra options passed down to `gen_tpc', defaults to [].
 %%       Without an address family option (e.g. `inet' or `inet6'),
 %%       an IP address host is connected with its own family, and a hostname
@@ -77,9 +86,16 @@
 %%       Add `inet' to use IPv4 only, or `inet6' to use IPv6 only.</li>
 %%  <li>`debug': debugging mode, defaults to false</li>
 %%  <li>`nolink': whether not to link the `kpro_connection' process to the caller, defaults to false</li>
-%%  <li>`query_api_version': whether to query Kafka for supported API versions at the beginning,
+%%  <li>`query_api_versions': whether to query Kafka for supported API versions at the beginning,
 %%       so that `kpro' can use newer APIs; the `ApiVersionRequest' was introduced in Kafka 0.10,
-%%       so set this to false when using an older version of Kafka; defaults to true</li>
+%%       so set this to false when using an older version of Kafka; defaults to true.
+%%       With true, `ApiVersionRequest' v3 is sent, which carries `client_software_name' and
+%%       `client_software_version'; if the broker does not support v3, it replies with
+%%       `unsupported_version' or closes the connection, and the query is retried with v0.
+%%       A timeout or a v3 reply that does not decode is not retried: for such a server,
+%%       set a version number.
+%%       It can also be a version number from 0 to 3, then only that version is sent,
+%%       and any error fails the connection</li>
 %%  <li>`request_timeout': timeout (in ms) for the actual request, defaults to 4 minutes</li>
 %%  <li>`sasl': configuration of SASL authentication, can be either `{Mechanism, Username, Password}'
 %%       or `{Mechanism, File}' or `undefined', where `Mechanism' is `plain | scram_sha_256 | scram_sha_512',
@@ -117,7 +133,8 @@
 -spec all_cfg_keys() -> [cfg_key()].
 all_cfg_keys() ->
   [ connect_timeout, debug, client_id, request_timeout, sasl, ssl,
-    nolink, query_api_versions, extra_sock_opts
+    nolink, query_api_versions, extra_sock_opts,
+    client_software_name, client_software_version
   ].
 
 %% @doc Connect to the given endpoint.
@@ -240,6 +257,17 @@ connect_error(Reason) ->
 connect(Parent, Host, Port, Config) ->
   Timeout = get_connect_timeout(Config),
   Deadline = deadline(Timeout),
+  Query = get_api_versions_query(Config),
+  try
+    connect(Parent, Host, Port, Config, Query, Deadline)
+  catch
+    throw : api_versions_closed when Query =:= auto ->
+      %% The broker closed the connection on ApiVersions v3,
+      %% so connect again and query with v0, which every broker supports.
+      connect(Parent, Host, Port, Config, 0, Deadline)
+  end.
+
+connect(Parent, Host, Port, Config, Query, Deadline) ->
   %% initial active opt should be 'false' before upgrading to ssl
   SockOpts = [{active, false}, binary] ++ get_extra_sock_opts(Config),
   case tcp_connect(Host, Port, SockOpts, Deadline) of
@@ -251,7 +279,7 @@ connect(Parent, Host, Port, Config) ->
                     , sock        = Sock
                     , backlog     = false
                     },
-      init_connection(State, Config, Deadline);
+      init_connection(State, Config, Query, Deadline);
     {error, Reason} ->
       erlang:error(Reason)
   end.
@@ -316,7 +344,7 @@ parse_ip(Host) ->
 init_connection(#state{ client_id = ClientId
                       , sock = Sock
                       , remote = {Host, _}
-                      } = State, Config, Deadline) ->
+                      } = State, Config, Query, Deadline) ->
   %% adjusting buffer size as per recommendation at
   %% http://erlang.org/doc/man/inet.html#setopts-2
   %% idea is from github.com/epgsql/epgsql
@@ -329,16 +357,55 @@ init_connection(#state{ client_id = ClientId
   %% from now on, it's all packet-4 messages
   ok = setopts(NewSock, Mod, [{packet, 4}]),
   Versions =
-    case Config of
-      #{query_api_versions := false} -> ?undef;
-      _ -> query_api_versions(NewSock, Mod, ClientId, Deadline)
+    case Query of
+      false -> ?undef;
+      _ -> query_api_versions(NewSock, Mod, ClientId, Config, Query, Deadline)
     end,
   State1 = State#state{mod = Mod, sock = NewSock, api_vsns = Versions},
   sasl_authenticate(State1, fun kpro_sasl:auth_with_stage/8).
 
-query_api_versions(Sock, Mod, ClientId, Deadline) ->
-  Req = kpro_req_lib:make(api_versions, 0, []),
+%% With `auto', send ApiVersions v3 with the client software name and version
+%% (KIP-511), so that the broker can report them, e.g. in its metrics.
+%% A broker that does not support v3 replies with `unsupported_version',
+%% or closes the connection: then query again with v0, which every broker supports.
+%% With a version number, query with that version only.
+query_api_versions(Sock, Mod, ClientId, Config, auto, Deadline) ->
+  try query_api_versions(Sock, Mod, ClientId, Config, 3, Deadline) of
+    Versions -> Versions
+  catch
+    error : {failed_to_query_api_versions, ?unsupported_version} ->
+      query_api_versions(Sock, Mod, ClientId, Config, 0, Deadline);
+    error : {api_versions, Reason} = Error : Stack ->
+      case is_closed(Reason) of
+        true ->
+          _ = Mod:close(Sock),
+          throw(api_versions_closed);
+        false ->
+          erlang:raise(error, Error, Stack)
+      end
+  end;
+query_api_versions(Sock, Mod, ClientId, Config, Vsn, Deadline) ->
+  Req = kpro_req_lib:make(api_versions, Vsn, api_versions_fields(Config, Vsn)),
   Rsp = kpro_lib:send_and_recv(Req, Sock, Mod, ClientId, timeout(Deadline)),
+  api_versions(Rsp).
+
+%% The socket was closed or reset while sending or receiving.
+%% `gen_tcp' reports a reset as `closed', unless `show_econnreset' is set,
+%% and an operation on a socket that is already closed can fail with `einval'.
+is_closed(closed) -> true;
+is_closed(econnreset) -> true;
+is_closed(epipe) -> true;
+is_closed(einval) -> true;
+is_closed(_) -> false.
+
+api_versions_fields(Config, 3) ->
+  [ {client_software_name, get_client_software_name(Config)}
+  , {client_software_version, get_client_software_version(Config)}
+  ];
+api_versions_fields(_Config, _Vsn) ->
+  [].
+
+api_versions(Rsp) ->
   ErrorCode = find(error_code, Rsp),
   case ErrorCode =:= ?no_error of
     true ->
@@ -822,6 +889,66 @@ get_client_id(Config) ->
     false -> ClientId
   end.
 
+%% `true' (default) is `auto': v3, then v0 if the broker does not support v3.
+get_api_versions_query(Config) ->
+  case maps:get(query_api_versions, Config, true) of
+    true -> auto;
+    false -> false;
+    Vsn when is_integer(Vsn) andalso Vsn >= 0 andalso Vsn =< 3 -> Vsn;
+    Other -> erlang:error({bad_config, query_api_versions, Other})
+  end.
+
+get_client_software_name(Config) ->
+  Name = maps:get(client_software_name, Config, ?DEFAULT_CLIENT_SOFTWARE_NAME),
+  ensure_client_software(client_software_name, Name).
+
+%% Defaults to the version of the kafka_protocol application.
+get_client_software_version(#{client_software_version := Version}) ->
+  ensure_client_software(client_software_version, Version);
+get_client_software_version(_Config) ->
+  case application:get_key(kafka_protocol, vsn) of
+    {ok, Vsn} -> client_software_version(Vsn);
+    undefined -> <<"unknown">> %% the application is not loaded
+  end.
+
+%% The application version is not a valid client software version when it is
+%% not built from a tag, e.g. "4.3.11+build.508.ref2fd144e".
+client_software_version(Vsn) ->
+  Version = re:replace(Vsn, "[^a-zA-Z0-9.-]", "-", [global, {return, binary}]),
+  case is_client_software(Version) of
+    true -> Version;
+    false -> <<"unknown">>
+  end.
+
+%% Brokers reject an ApiVersions request whose client software name
+%% or version does not match this pattern.
+ensure_client_software(Key, Value) ->
+  case to_client_software(Value) of
+    {ok, Bin} -> Bin;
+    error -> erlang:error({bad_config, Key, Value})
+  end.
+
+to_client_software(Value) when is_atom(Value) ->
+  to_client_software(atom_to_binary(Value, utf8));
+to_client_software(Value) when is_binary(Value) orelse is_list(Value) ->
+  try unicode:characters_to_binary(Value) of
+    Bin when is_binary(Bin) ->
+      case is_client_software(Bin) of
+        true -> {ok, Bin};
+        false -> error
+      end;
+    _ -> error
+  catch
+    error : badarg -> error
+  end;
+to_client_software(_) ->
+  error.
+
+%% `\z' and not `$', which also matches before a final newline.
+is_client_software(Value) ->
+  re:run(Value, "^[a-zA-Z0-9](?:[a-zA-Z0-9\\-.]*[a-zA-Z0-9])?\\z",
+         [{capture, none}]) =:= match.
+
 find(FieldName, Struct) -> kpro_lib:find(FieldName, Struct).
 
 deadline(Timeout) ->
@@ -844,6 +971,20 @@ read_sasl_file_test_() ->
   [
      ?_assertError(#{reason := enoent}, Read("nosuchfile")),
      ?_assertError(#{reason := bad_format}, Read(BadFile))
+  ].
+
+is_closed_test_() ->
+  [ ?_assert(is_closed(R)) || R <- [closed, econnreset, epipe, einval]
+  ] ++
+  [ ?_assertNot(is_closed(R)) || R <- [timeout, nxdomain, {badmatch, {error, closed}}]
+  ].
+
+client_software_version_test_() ->
+  [ ?_assertEqual(<<"4.3.11">>, client_software_version("4.3.11"))
+  , ?_assertEqual(<<"4.3.11-build.508.ref2fd144e">>,
+                  client_software_version("4.3.11+build.508.ref2fd144e"))
+  , ?_assertEqual(<<"4.3.11-rc1">>, client_software_version("4.3.11_rc1"))
+  , ?_assertEqual(<<"unknown">>, client_software_version("+"))
   ].
 
 insert_server_name_indication_test_() ->
