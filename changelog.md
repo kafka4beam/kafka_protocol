@@ -1,3 +1,8 @@
+# 4.4.1
+  - SCRAM authentication now escapes `,` in the user name as `=2C` and `=` as `=3D`,
+    as RFC 5802 requires and the Java client does.
+    Before, a user whose name contains `,` or `=` failed to authenticate.
+
 # 4.4.0
   - Send the client software name and version in `ApiVersions` v3 (KIP-511),
     so that brokers can report them, e.g. in the `connections` metric.
