@@ -20,7 +20,6 @@
 %% REF: https://tools.ietf.org/html/rfc5802
 %% NOTE: Assumptions made in this implementation
 %% 1. User names contain ascii codes only
-%% 2. User names do not contain '=' or ','
 
 -module(kpro_scram).
 
@@ -46,7 +45,7 @@ init(Sha, User, Pass) ->
   #{ sha => Sha
    , pass => Pass
    , nonce => Nonce
-   , c_first_bare => bin(["n=", User, ",r=", Nonce])
+   , c_first_bare => bin(["n=", saslname(User), ",r=", Nonce])
    }.
 
 %% @doc Make the fist client message.
@@ -99,6 +98,12 @@ validate(Scram, ServerFinalMsg) ->
   ok.
 
 %%%_* Internal functions =======================================================
+
+%% RFC 5802, section 5.1: a ',' in the user name is sent as '=2C' and a '=' as '=3D'.
+%% Replace '=' first, so that the '=' of '=2C' is not replaced again.
+saslname(User) ->
+  User1 = binary:replace(bin(User), <<"=">>, <<"=3D">>, [global]),
+  binary:replace(User1, <<",">>, <<"=2C">>, [global]).
 
 proof(Sha, SaltedPassword, AuthMsg) ->
   ClientKey  = hmac(Sha, SaltedPassword, <<"Client Key">>),
